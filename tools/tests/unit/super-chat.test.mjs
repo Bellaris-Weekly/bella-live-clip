@@ -5,14 +5,14 @@ import {readDanmaku, loadComments} from '../../../src/danmaku/archive.js';
 import {DanmakuLayout, visibleComment} from '../../../src/danmaku/layout.js';
 import {
   scText,
-  scSpeed,
-  memberSpeed,
+  scrollSpeed,
   SC_WAIT,
   MEMBER_WAIT,
   commentPreroll,
   anchorOf,
   capsuleFace,
   measureCapsule,
+  scMaxWidth,
 } from '../../../src/danmaku/super-chat.js';
 import {textTokens} from '../../../src/danmaku/emotes.js';
 import {avatarUrl, createAvatarCache} from '../../../src/danmaku/avatars.js';
@@ -42,16 +42,49 @@ test('SC truncation counts graphemes, flattens newlines, and keeps emoji intact'
   assert.equal(scText('  a\nb  '), 'a b');
 });
 
-test('short and long SCs use the same speed, scale with width, and roll off once', () => {
+const BELLA = '672353429';
+const kinds = [undefined, 'sc', 'member'];
+const scrollingEvent = (kind, time, order, width) => ({
+  ...event(kind === 'member' ? undefined : kind, time, order, width),
+  ...(kind === 'member' ? {uid: BELLA} : {}),
+});
+
+test('ordinary comments, SCs and members share one speed at every content width and resolution', () => {
+  for (const [width, height] of [
+    [1920, 1080],
+    [3840, 2160],
+    [1280, 720],
+    [1080, 1920],
+  ]) {
+    const expected = (width + (100 * height) / 1080) / 12;
+    assert.equal(scrollSpeed(width, height), expected);
+    for (const kind of kinds)
+      for (const contentWidth of [0, 100, 1800]) {
+        const l = new DanmakuLayout([scrollingEvent(kind, 0, 0, contentWidth)], {
+          width,
+          height,
+          start: 0,
+          measure: item => ({width: item.width, height: 48}),
+        });
+        l.advance(1);
+        assert.equal(l.active.length, 1);
+        assert.equal(l.active[0].speed, expected);
+        assert.equal(l.x(l.active[0], 1), width - expected);
+      }
+  }
+  assert.equal(scrollSpeed(1920, 1080), 505 / 3);
+  assert.equal(scrollSpeed(3840, 2160), 1010 / 3);
+});
+
+test('short and long SCs move together and roll off according to their width', () => {
   const l = layout([event('sc', 0, 0, 100), event('sc', 0, 1, 1800)]);
   l.advance(1);
   assert.deepEqual(
     l.active.map(item => item.speed),
-    [200, 200],
+    [505 / 3, 505 / 3],
   );
-  assert.equal(scSpeed(3840), 400);
   assert.equal(l.x(l.active[0], 1), l.x(l.active[1], 1));
-  l.advance(12);
+  l.advance(13);
   assert.deepEqual(
     l.active.map(item => item.order),
     [1],
@@ -60,20 +93,52 @@ test('short and long SCs use the same speed, scale with width, and roll off once
   assert.equal(l.active.length, 0);
 });
 
-test('mixed speeds never catch a leading comment in the same lane', () => {
-  for (const [first, second] of [
-    ['sc', undefined],
-    [undefined, 'sc'],
+test('all kinds can follow in the same lane as soon as the entry gap clears, regardless of follower width', () => {
+  for (const first of kinds)
+    for (const second of kinds)
+      for (const [leadingWidth, followingWidth] of [
+        [100, 1800],
+        [1800, 100],
+      ]) {
+        const arrivalTick = Math.ceil(((leadingWidth + 50) / (505 / 3)) * 60),
+          arrival = arrivalTick / 60;
+        const l = layout([
+          scrollingEvent(first, 0, 0, leadingWidth),
+          scrollingEvent(second, arrival, 1, followingWidth),
+        ]);
+        // Exactly one lane, including for capsules; no alternative placement can hide a delay.
+        l.measure = item => ({width: item.width, height: 120});
+        l.advance(arrival);
+        assert.equal(l.active.length, 2);
+        const [a, b] = l.active;
+        assert.equal(b.started, arrival, 'no pursuit delay after the entry gap clears');
+        assert.equal(b.top, a.top);
+        assert.equal(b.speed, a.speed);
+        assert.equal(l.dropped, 0);
+        assert.equal(l.waiting.length, 0);
+        const gap = l.x(b, arrival) - l.x(a, arrival) - a.width;
+        assert.ok(gap >= 50 && gap < 50 + a.speed / 60);
+        for (let tick = arrivalTick; tick <= arrivalTick + 300; tick++) {
+          const time = tick / 60;
+          assert.equal(l.advance(time).length, 2);
+          assert.ok(Math.abs(l.x(b, time) - l.x(a, time) - a.width - gap) < 1e-6);
+        }
+      }
+});
+
+test('entry spacing rejects gaps below the scaled boundary and accepts equality', () => {
+  for (const [width, height] of [
+    [1920, 1080],
+    [3840, 2160],
+    [1080, 1920],
   ]) {
-    const l = layout([
-      event(first, 0, 0, first === 'sc' ? 1800 : 100),
-      event(second, 1, 1, second === 'sc' ? 100 : 1800),
-    ]);
-    for (let t = 0; t <= 22; t += 1 / 30) {
-      const active = l.advance(t);
-      if (active.length !== 2 || active[0].top !== active[1].top) continue;
-      const [a, b] = [...active].sort((a, b) => a.started - b.started);
-      assert.ok(l.x(b, t) - l.x(a, t) - a.width >= 50 - 1e-6);
+    const l = new DanmakuLayout([], {width, height, start: 0, measure: () => assert.fail('not needed')});
+    const gap = (50 * height) / 1080;
+    const now = 12,
+      x = width - now * scrollSpeed(width, height);
+    for (const delta of [-0.01, 0, 0.01]) {
+      const old = {mode: 1, started: 0, speed: scrollSpeed(width, height), width: width - x - gap - delta};
+      assert.equal(l.conflicts(old, now), delta < 0);
     }
   }
 });
@@ -111,6 +176,20 @@ test('long SC survives a cut beyond ordinary preroll and matches uninterrupted l
   assert.ok(narrow > commentPreroll(1920, 1080), 'portrait geometry needs a larger bounded lookback');
 });
 
+test('lookback covers the longest SC or member capsule after the full member wait', () => {
+  for (const [width, height, expected] of [
+    [1920, 1080, 35],
+    [3840, 2160, 35],
+    [1080, 1920, 55],
+  ]) {
+    const lifetime = (width + scMaxWidth((40 * height) / 1080) + (50 * height) / 1080) / scrollSpeed(width, height);
+    const preroll = commentPreroll(width, height);
+    assert.equal(preroll, expected);
+    assert.ok(preroll >= lifetime + MEMBER_WAIT + 1);
+    assert.ok(preroll - 1 < lifetime + MEMBER_WAIT + 1, 'bounded to the next whole second');
+  }
+});
+
 test('collector SC fields and receipt order reach the browser without merging equal text', async () => {
   const file = new Uint8Array(await readFile(new URL('../fixtures/super-chat.parquet', import.meta.url))).buffer;
   const rows = await readDanmaku(file);
@@ -138,8 +217,6 @@ test('collector SC fields and receipt order reach the browser without merging eq
   assert.ok(rows.filter(row => row.kind !== 'sc').every(row => row.uid === null || typeof row.uid === 'string'));
 });
 
-const BELLA = '672353429';
-
 test('member comments are capsules: matched by UID, first in the queue, always scrolling', () => {
   assert.equal(anchorOf({uid: BELLA, text: 'hi'}).name, '贝拉');
   assert.equal(anchorOf({uid: 672353429, text: 'hi'}).name, '贝拉');
@@ -159,8 +236,10 @@ test('member comments are capsules: matched by UID, first in the queue, always s
     ],
   );
   assert.equal(l.active[0].mode, 1);
-  assert.equal(l.active[0].speed, memberSpeed(1920, 1080));
-  assert.ok(l.active[0].speed <= l.active[2].speed, 'never faster than an ordinary comment');
+  assert.deepEqual(
+    l.active.map(item => item.speed),
+    [505 / 3, 505 / 3, 505 / 3],
+  );
   assert.equal(visibleComment({...member, text: '喜欢主播加关注，点点红包抽礼物'}), true);
   assert.equal(visibleComment({...member, text: '   \u200c\u200d'}), false);
 });

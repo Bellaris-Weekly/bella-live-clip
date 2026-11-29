@@ -1,7 +1,7 @@
 import {MEMBERS} from '../domain/records.js';
 
 // One shared geometry contract for layout, seeking and the cached Canvas sprite.
-// Capsules are SCs and the members' own comments; both share speed and queue.
+// Capsules are SCs and the members' own comments; all scrolling comments share speed.
 export const isSuperChat = event => event.kind === 'sc';
 const MEMBER_BY_UID = new Map(MEMBERS.map(member => [String(member.uid), member]));
 export const anchorOf = event => (isSuperChat(event) ? undefined : MEMBER_BY_UID.get(String(event.uid)));
@@ -16,18 +16,14 @@ export const SC_PRIORITY_PRICE = 30;
 // Members are placed at once, displacing ordinary comments; they wait (at most
 // this long) only while every position is blocked by other capsules.
 export const MEMBER_WAIT = 10;
-export const scSpeed = width => (200 * width) / 1920;
-// Member capsules use the slowest ordinary speed, so they never outrun a comment.
-export const memberSpeed = (width, height) => (width + (100 * height) / 1080) / 12;
+// One speed for ordinary comments, SCs and member capsules, regardless of length.
+export const scrollSpeed = (width, height) => (width + (100 * height) / 1080) / 12;
 export const scMaxWidth = fontSize => 48 * fontSize;
 export const commentPreroll = (width, height) =>
   Math.max(
     15,
     Math.ceil(
-      (width + scMaxWidth((40 * height) / 1080) + (50 * height) / 1080) /
-        Math.min(scSpeed(width), memberSpeed(width, height)) +
-        MEMBER_WAIT +
-        1,
+      (width + scMaxWidth((40 * height) / 1080) + (50 * height) / 1080) / scrollSpeed(width, height) + MEMBER_WAIT + 1,
     ),
   );
 

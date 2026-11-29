@@ -11,7 +11,7 @@ is part of the renderer.
 
 - `readDanmaku(file, options)` selects both `danmaku` and `sc` row groups.
 - `createCommentReader(...).read(window)` freezes a snapshot per demanded window.
-- `measureCapsule`, `drawCapsule`, `scSpeed`, `commentPreroll` share geometry.
+- `measureCapsule`, `drawCapsule`, `scrollSpeed`, `commentPreroll` share geometry.
 - `createAvatarCache(...).prefetch(events, retained)` starts optional bounded work.
 - `createDanmakuPainter` serves both preview and export. Its `overlayOpacity`
   accompanies `renderOverlay`; `superChatOverlay` is a separate top-area layer
@@ -36,16 +36,19 @@ CJK fonts. Body text uses the tier `header_color` darkened by 25%, without a
 stroke; the platform `font_color` belongs to its dark-card design. Geometry caps even pathological glyph widths at 48
 body font sizes.
 
-SC moves at `200 * width / 1920` pixels/second and uses 85% opacity. Ordinary
-comments retain their existing speed and combined-layer 75% opacity. Ready events
-are ordered: member comments, then SCs of at least ¥30 (`SC_PRIORITY_PRICE`) by
+All scrolling comments (ordinary, SC and member capsules) move at
+`(width + 100 * height / 1080) / 12` pixels/second, independent of content width
+(about 168.33 px/s at 1920×1080). Equal speeds preserve the gap, so same-lane
+followers only need an entry gap of `50 * height / 1080` pixels; no pursuit check
+is needed. SC keeps 85% opacity and ordinary comments keep combined-layer 75%
+opacity. Ready events are ordered: member comments, then SCs of at least ¥30 (`SC_PRIORITY_PRICE`) by
 amount, then cheaper SCs (mostly ¥2) and ordinary comments in arrival order.
 Members, SCs and each ordinary mode are separate queues, so one blocked queue
 never holds back another, and active comments are never preempted. SCs of at least
 ¥30 wait at most five seconds, members ten, cheaper SCs 1.5 seconds like
 ordinary comments. `droppedSuperChats` counts capacity timeouts of
 both. Seek lookback includes maximum capsule width, traversal and the member
-wait; 1080p/4K landscape currently needs 31 seconds, with a geometry-derived
+wait; 1080p/4K landscape currently needs 35 seconds, with a geometry-derived
 value for other aspect ratios. Live window boundaries retain active layout
 instead of replaying events.
 
@@ -62,7 +65,7 @@ capsule without changing its dimensions or stalling media.
 ### Member comments
 
 A danmaku row whose `uid` is one of `MEMBERS` (any member, so visits count too)
-is a member comment. It shares SC speed and the top layer but is drawn as a
+is a member comment. It shares the common scrolling speed and SC top layer but is drawn as a
 distinct, fully opaque band and always scrolls, even if sent as a fixed comment.
 Promotion text filtering does not apply; text made only of whitespace or
 zero-width characters is skipped.
@@ -98,8 +101,9 @@ faces in `MEMBERS`.
 
 ## 5. Cases
 
-Good: long and short SCs move together; a slow leading SC cannot be overtaken by
-ordinary text in its lane. Base: no SC uses the original ordinary rendering path.
+Good: long and short ordinary comments, SCs and member capsules move together;
+a follower starts in the same lane as soon as the entry gap clears and keeps
+that gap until the leader exits. Base: no SC uses the ordinary rendering path.
 Bad: reset a long SC at the next ten-second window or resize it when its face arrives.
 
 ## 6. Verification

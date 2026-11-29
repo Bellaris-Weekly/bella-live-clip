@@ -1,10 +1,10 @@
-// Full-frame pixel oracle. Defaults preserve the 2.13.1 appearance for benchmarks.
+// Full-frame pixel oracle. Appearance defaults come from 2.13.1; scrolling follows the shared contract.
 import {VideoSample} from 'mediabunny';
 import {loadComments} from '../../../src/danmaku/archive.js';
 import {loadEmotes, textTokens, emoteFrame} from '../../../src/danmaku/emotes.js';
 import {DanmakuLayout} from './danmaku-layout-reference.js';
-// Frozen ordinary-comment reference before SC support.
-const PREROLL = 15;
+import {commentPreroll} from '../../../src/danmaku/super-chat.js';
+// Ordinary-comment reference using the shared scroll-speed lookback.
 
 const EMOJI_FONT = '"Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif';
 const EMOJI_RUN =
@@ -19,7 +19,7 @@ export async function createDanmakuCompositor(
   if (width * height > 3840 * 2160) throw new Error('弹幕压制画面超过 4K 内存预算，请选择更低画质。');
   const events = await loadComments(record, {
     origin,
-    start: sourceTime(start) - PREROLL,
+    start: sourceTime(start) - commentPreroll(width, height),
     end: sourceTime(end),
     adjustment,
     signal,
@@ -87,7 +87,12 @@ export function createDanmakuPainter(events, resources, {start, sourceTime, widt
       cache.set(event.text, content);
       return content;
     }
-    const layout = new DanmakuLayout(events, {width, height, measure, start: sourceTime(start) - PREROLL});
+    const layout = new DanmakuLayout(events, {
+      width,
+      height,
+      measure,
+      start: sourceTime(start) - commentPreroll(width, height),
+    });
     return {
       layout,
       render(sample, timestamp) {

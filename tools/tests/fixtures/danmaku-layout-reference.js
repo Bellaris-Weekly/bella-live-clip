@@ -1,4 +1,5 @@
-// Frozen 2.13.1 clock and placement rules for equivalence testing.
+// Unoptimized 60 Hz clock and placement oracle using the shared scroll-speed contract.
+import {scrollSpeed} from '../../../src/danmaku/super-chat.js';
 const BLOCKED = new Set(['喜欢主播加关注，点点红包抽礼物', '点点红包，关注主播抽礼物～', '老板大气！点点红包抽礼物']);
 const TICKS = 60;
 
@@ -25,12 +26,11 @@ export class DanmakuLayout {
   place(content, mode, now) {
     const peers = this.active.filter(item => item.mode === mode);
     const gap = 50 * this.scale;
-    const speed = (this.width + content.width + 100 * this.scale) / 12;
+    const speed = scrollSpeed(this.width, this.height);
     const conflicts = old => {
       if (mode !== 1) return true;
       const distance = this.width - (this.x(old, now) + old.width);
-      const remaining = Math.max(0, (this.x(old, now) + old.width + gap) / old.speed);
-      return distance < gap || (speed > old.speed && distance - (speed - old.speed) * remaining < gap);
+      return distance < gap;
     };
     if (mode === 4 && peers.length >= 2) return null;
     const margin = 12 * this.scale;

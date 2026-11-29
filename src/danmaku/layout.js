@@ -1,13 +1,4 @@
-import {
-  anchorOf,
-  isCapsule,
-  isSuperChat,
-  scSpeed,
-  memberSpeed,
-  SC_WAIT,
-  MEMBER_WAIT,
-  SC_PRIORITY_PRICE,
-} from './super-chat.js';
+import {anchorOf, isCapsule, isSuperChat, scrollSpeed, SC_WAIT, MEMBER_WAIT, SC_PRIORITY_PRICE} from './super-chat.js';
 const BLOCKED = new Set(['喜欢主播加关注，点点红包抽礼物', '点点红包，关注主播抽礼物～', '老板大气！点点红包抽礼物']);
 const TICKS = 60;
 const priority = event =>
@@ -48,23 +39,22 @@ export class DanmakuLayout {
     return item.mode === 1 ? this.width - (time - item.started) * item.speed : (this.width - item.width) / 2;
   }
 
-  speed(content, kind) {
-    if (kind === 'member') return memberSpeed(this.width, this.height);
-    return kind === 'sc' ? scSpeed(this.width) : (this.width + content.width + 100 * this.scale) / 12;
+  speed() {
+    return scrollSpeed(this.width, this.height);
   }
 
-  conflicts(old, speed, now) {
+  conflicts(old, now) {
+    // Equal speeds keep the gap constant; only entry spacing matters.
     const gap = 50 * this.scale;
     const distance = this.width - (this.x(old, now) + old.width);
-    const remaining = Math.max(0, (this.x(old, now) + old.width + gap) / old.speed);
-    return distance < gap || (speed > old.speed && distance - (speed - old.speed) * remaining < gap);
+    return distance < gap;
   }
 
   // A member capsule with no free position takes the one displacing the fewest
   // ordinary comments; it never overlaps another capsule.
   displace(content, now) {
     const peers = this.active.filter(item => item.mode === 1);
-    const speed = this.speed(content, 'member');
+    const speed = this.speed();
     const margin = 12 * this.scale;
     const candidates = [margin, ...peers.flatMap(item => [item.top, item.top + item.height + this.scale])].sort(
       (a, b) => a - b,
@@ -76,7 +66,7 @@ export class DanmakuLayout {
         item =>
           top < item.top + item.height + this.scale &&
           item.top < top + content.height + this.scale &&
-          this.conflicts(item, speed, now),
+          this.conflicts(item, now),
       );
       if (hit.some(isCapsule)) continue;
       if (!best || hit.length < best.victims.length) best = {top, speed, victims: hit};
@@ -84,10 +74,10 @@ export class DanmakuLayout {
     return best;
   }
 
-  place(content, mode, now, kind) {
+  place(content, mode, now) {
     const peers = this.active.filter(item => item.mode === mode);
-    const speed = this.speed(content, kind);
-    const conflicts = old => mode !== 1 || this.conflicts(old, speed, now);
+    const speed = this.speed();
+    const conflicts = old => mode !== 1 || this.conflicts(old, now);
     if (mode === 4 && peers.length >= 2) return null;
     const margin = 12 * this.scale;
     const candidates =
@@ -139,7 +129,7 @@ export class DanmakuLayout {
         continue;
       }
       const content = this.measure(event);
-      let position = this.place(content, mode, now, queue === 'member' ? 'member' : capsule ? 'sc' : undefined);
+      let position = this.place(content, mode, now);
       if (!position && queue === 'member') {
         position = this.displace(content, now);
         if (position) {
