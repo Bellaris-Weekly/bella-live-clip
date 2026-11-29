@@ -7,7 +7,8 @@ import {Input, BufferSource, MP4} from 'mediabunny';
 const record = {
   key: 'growth-fixture',
   title: '直播增长与断流验证',
-  start: Math.floor(Date.now() / 1000) - 120,
+  // The recording service can be minutes behind the broadcast.
+  start: Math.floor(Date.now() / 1000) - 300,
   end: 0,
   live: true,
   room: 22632424,
@@ -20,7 +21,7 @@ const timers = new Map(),
   nativeClearTimeout = window.clearTimeout.bind(window);
 let timerId = 0;
 window.setTimeout = (fn, delay, ...args) => {
-  if (delay !== 30000) return nativeSetTimeout(fn, delay, ...args);
+  if (delay !== 10000) return nativeSetTimeout(fn, delay, ...args);
   const id = `live-poll-${++timerId}`;
   timers.set(id, () => fn(...args));
   return id;
@@ -40,7 +41,7 @@ const api = {
       {
         start_time: owner.start,
         end_time: owner.start + state.duration,
-        stream: `${location.origin}/growth-${state.duration}.m3u8`,
+        stream: `${location.origin}/growth.m3u8`,
       },
       ...(state.reconnected
         ? [{start_time: owner.start + 40, end_time: owner.start + 50, stream: `${location.origin}/growth-10.m3u8`}]
@@ -51,9 +52,10 @@ const api = {
     if (url.startsWith('https://share.bellaris.fans/')) return {url, data: metadata};
     if (url.startsWith('https://calendar.')) return {url, data: 'BEGIN:VCALENDAR\r\nEND:VCALENDAR'};
     state.reads.push(url);
-    const response = await fetch(url, {signal});
+    const path = url.endsWith('/growth.m3u8') ? `/growth-${state.duration}.m3u8` : url;
+    const response = await fetch(path, {signal});
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    return {url: response.url, data: type === 'arraybuffer' ? await response.arrayBuffer() : await response.text()};
+    return {url, data: type === 'arraybuffer' ? await response.arrayBuffer() : await response.text()};
   },
 };
 const saveFilePicker = async ({suggestedName}) => ({
@@ -86,7 +88,7 @@ const saveFilePicker = async ({suggestedName}) => ({
     };
   },
 });
-const app = createApp({api, saveFilePicker, pageUrl: 'https://www.bilibili.com/'});
+const app = createApp({api, saveFilePicker, pageUrl: 'https://live.bilibili.com/22632424'});
 window.liveGrowth = {
   state,
   app,

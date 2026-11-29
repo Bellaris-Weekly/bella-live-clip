@@ -66,7 +66,7 @@ const live = {kind: 'live', key: 'k', title: '直播', room: 1, start: 0, end: 1
 const submission = {kind: 'submission', key: 'BV1:1', title: '视频', part: 1};
 const editing = (record = live, extra = {}) => ({record, page: 'edit', ready: true, ...extra});
 
-test('editor controls are enabled only when idle and ready; whole mode also locks range editing', () => {
+test('editor controls are enabled only when idle and ready, including range editing in whole mode', () => {
   for (const busy of [false, true])
     for (const ready of [false, true])
       for (const whole of [false, true]) {
@@ -75,7 +75,7 @@ test('editor controls are enabled only when idle and ready; whole mode also lock
         assert.equal(f.$('download').disabled, busy || !ready, label);
         assert.equal(f.$('wholeRecording').disabled, busy || !ready, label);
         assert.equal(f.$('togglePlayback').disabled, busy || !ready, label);
-        const locked = busy || !ready || whole;
+        const locked = busy || !ready;
         for (const id of ['markStart', 'markEnd', 'selectionStart', 'selectionEnd'])
           assert.equal(f.$(id).disabled, locked, `${id} ${label}`);
         assert.equal(f.$('exportMode') === null, whole, label);

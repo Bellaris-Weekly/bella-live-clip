@@ -10,7 +10,7 @@ export function sharePlaylists(request) {
     let pending = playlists.get(url);
     if (!pending) {
       pending = request(url, {type: 'text'}).catch(error => {
-        playlists.delete(url);
+        if (playlists.get(url) === pending) playlists.delete(url);
         throw error;
       });
       playlists.set(url, pending);
@@ -35,6 +35,7 @@ export function sharePlaylists(request) {
   sharedRequest.withMetrics = metrics => route(measureMediaRequest(request, metrics));
   return {
     request: sharedRequest,
+    invalidate: url => playlists.delete(url),
     clear: () => playlists.clear(),
   };
 }

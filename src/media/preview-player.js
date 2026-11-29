@@ -144,10 +144,6 @@ const BOUNDARY_GAP = 0.1,
 // holding its frame, while playback buffers ahead as usual.
 const PAUSED_BUFFER = 2,
   PLAYING_BUFFER = 12;
-// While live, a snapshot ends 2–15 s before now. One that has stopped growing
-// for longer belongs to a finished broadcast and keeps its ENDLIST.
-const LIVE_EDGE_AGE = 120;
-
 export function createPlayer({
   video,
   loading,
@@ -268,6 +264,11 @@ export function createPlayer({
   // start and loads the live edge instead, leaving playback waiting there.
   function clearBoundary(local) {
     if (fragments.length && local < fragments[0].start) local = fragments[0].start;
+    // Buffered cuts can land on the exact frame without restarting a fragment load.
+    const buffered = video.buffered;
+    for (let i = 0; i < (buffered?.length ?? 0); i++) {
+      if (local >= buffered.start(i) && local < buffered.end(i)) return local;
+    }
     const frag = fragmentAt(local);
     return frag && frag.start > 0 && local - frag.start < BOUNDARY_GAP
       ? frag.start + Math.min(BOUNDARY_GAP, frag.duration / 2)
@@ -279,7 +280,12 @@ export function createPlayer({
       waiting('这个位置暂时无法预览，请换个位置');
       return;
     }
+    const playing = !video.paused;
     attach(index, (Number.isFinite(target) ? target : video.currentTime) + BOUNDARY_GAP);
+    if (playing)
+      void video.play().catch(error => {
+        if (error.name !== 'AbortError') status(error.message, true);
+      });
   }
   const requestedEnd = () => (record.live ? Math.floor(Date.now() / 1000) : record.end) - record.start;
   function fail(data) {
@@ -379,12 +385,14 @@ export function createPlayer({
   const playlistRequest = part => async (url, options) => {
     const source = streams[part],
       // A later part means this one is complete; its ENDLIST lets playback end.
-      open = record.live && part === streams.length - 1 && Date.now() / 1000 - source.end_time < LIVE_EDGE_AGE;
-    if (playlist?.source !== source.stream || playlist.open !== open) {
+      open = record.live && part === streams.length - 1;
+    if (playlist?.source !== source.stream || playlist.end !== source.end_time || playlist.open !== open) {
       const response = await api.request(source.stream, options);
+      options.signal?.throwIfAborted();
       const known = playlist?.known ?? new Map();
       playlist = {
         source: source.stream,
+        end: source.end_time,
         open,
         known,
         url: response.url,

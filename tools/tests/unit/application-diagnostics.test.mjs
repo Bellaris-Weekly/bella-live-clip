@@ -589,9 +589,11 @@ for (const url of ['https://www.bilibili.com/', 'https://live.bilibili.com/999']
     f.scenario.actions.openRecord(f.scenario.store.records.value[0]);
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(f.scenario.loads.length, 1);
-    assert.deepEqual(f.seeks, [85]);
+    assert.deepEqual(f.seeks, [0]);
     calls.length = 0;
     streams.push({start_time: 1200, end_time: 1250, stream: 'latest'});
+    assert.equal(f.scenario.store.whole.value, true);
+    f.scenario.actions.setWhole(false);
     const selection = {...f.scenario.selection};
     f.scenario.actions.refreshEditor();
     await settle();
@@ -599,7 +601,7 @@ for (const url of ['https://www.bilibili.com/', 'https://live.bilibili.com/999']
     assert.deepEqual(calls, [], '刷新录像不应重新解析所在网页的直播间');
     assert.equal(f.scenario.plans.at(-1).streams.length, 2);
     assert.equal(f.scenario.store.segments.value.length, 2);
-    assert.deepEqual(f.seeks, [85], '播放位置不变');
+    assert.deepEqual(f.seeks, [0], '播放位置不变');
     assert.deepEqual(f.scenario.selection, selection);
     assert.equal(f.failures.length, 0);
     assert.equal(f.scenario.store.page.value, 'edit');
@@ -645,7 +647,8 @@ test('设为开始越过终点时选区延伸到录像边缘，手动输入时�
   });
   await f.app.open();
   const sets = [];
-  f.scenario.timeline.setSelection = value => {
+  f.scenario.timeline.setSelection = (value, refit, source) => {
+    f.scenario.timelineOptions.onSelection(value, source);
     sets.push(value);
   };
   f.scenario.timeline.getBounds = () => ({start: 0, end: 100});
@@ -664,7 +667,7 @@ test('设为开始越过终点时选区延伸到录像边缘，手动输入时�
   assert.match(f.scenario.store.status.value.text, /时间格式/);
 });
 
-test('编辑快捷键：空格播放、I / O 设起止点，输入框和整场模式下不触发', async () => {
+test('编辑快捷键：空格播放、I / O 设起止点并退出整场，输入框不触发', async () => {
   const record = {key: 'replay', room: 123, member: '成员', start: 1000, end: 1100, live: false};
   const f = start({
     url: 'https://live.bilibili.com/123',
@@ -673,7 +676,8 @@ test('编辑快捷键：空格播放、I / O 设起止点，输入框和整场�
   });
   await f.app.open();
   const sets = [];
-  f.scenario.timeline.setSelection = value => {
+  f.scenario.timeline.setSelection = (value, refit, source) => {
+    f.scenario.timelineOptions.onSelection(value, source);
     sets.push(value);
   };
   f.scenario.timeline.getBounds = () => ({start: 0, end: 100});
@@ -703,7 +707,8 @@ test('编辑快捷键：空格播放、I / O 设起止点，输入框和整场�
   f.scenario.actions.setWhole(true);
   const whole = sets.length; // switching to whole also pins the selection to the segment
   press('i');
-  assert.equal(sets.length, whole);
+  assert.equal(sets.length, whole + 1);
+  assert.equal(f.scenario.store.whole.value, false);
 });
 
 test('页面进入前进后退缓存时保留面板，真正离开才销毁', async () => {
@@ -760,6 +765,7 @@ test('直播自动增长同步分段、缩略图和导出计划，保留原选�
   await f.app.open();
   f.scenario.previewOptions.onReady(record);
   await new Promise(resolve => setImmediate(resolve));
+  f.scenario.actions.setWhole(false);
   const oldPlan = f.scenario.plans.at(-1),
     oldSelection = {...f.scenario.selection},
     oldSeeks = [...f.seeks];
@@ -779,7 +785,7 @@ test('直播自动增长同步分段、缩略图和导出计划，保留原选�
   assert.deepEqual(f.seeks, oldSeeks);
   assert.equal(f.scenario.extensions.at(-1).end, 150, '新增段不强制切走正在剪辑的旧段');
   f.scenario.actions.selectSegment(1);
-  assert.equal(f.seeks.at(-1), 285);
+  assert.equal(f.seeks.at(-1), 200);
   f.scenario.groups = [
     {streamIndex: 0, start: 1000},
     {streamIndex: 1, start: 1200},

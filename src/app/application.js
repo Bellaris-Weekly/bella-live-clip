@@ -158,7 +158,7 @@ export function createApp({
         clipSelection = timeline.getSelection();
         timeline.setSelection({...segments[segmentIndex]}, true);
       } else {
-        timeline.setSelection(clipSelection, true);
+        timeline.setSelection(clipSelection ?? timeline.getSelection(), true);
         clipSelection = null;
       }
       controls();
@@ -271,7 +271,11 @@ export function createApp({
     }
   }
   const playback = createPlayback(video, status, {
-    getRange: () => (ready ? timeline.getSelection() : null),
+    // At the open end HLS waits for the next fragment and preserves pause/play intent.
+    getRange: () =>
+      ready && !(record?.live && store.whole.value && segmentIndex === segments.length - 1)
+        ? timeline.getSelection()
+        : null,
     position: () => player?.position() ?? 0,
     seek: seekTo,
   });
@@ -331,7 +335,8 @@ export function createApp({
       return index < 0 ? null : locateSegment(await plan.loadPart(index, signal), at);
     },
   });
-  let scrubReturnTime = null;
+  let scrubReturnTime = null,
+    wholeBeforeScrub = false;
   const timeline = createTimeline({
     track: $('timeline'),
     startHandle: $('startHandle'),
@@ -351,6 +356,7 @@ export function createApp({
       updateClock(t);
     },
     onScrubStart: ({type}) => {
+      wholeBeforeScrub = store.whole.value;
       danmakuPreview.setScrubbing(true);
       scrubReturnTime = type === 'playhead' ? null : (player?.position() ?? null);
       activePlayback()?.begin();
@@ -361,7 +367,14 @@ export function createApp({
       }
     },
     onScrubEnd: (time, {canceled = false, commitPosition = false} = {}) => {
-      if (canceled) scrubReturnTime ??= time;
+      if (canceled) {
+        scrubReturnTime ??= time;
+        if (wholeBeforeScrub && !store.whole.value) {
+          store.whole.value = true;
+          updateExportSummary();
+          controls();
+        }
+      }
       if (commitPosition && !canceled) scrubReturnTime = null;
       if (playerKind === 'live') player.endScrub(scrubReturnTime ?? undefined);
       activePlayback()?.end({commit: !canceled, time: scrubReturnTime ?? undefined});
@@ -373,7 +386,11 @@ export function createApp({
       scrubReturnTime = null;
       danmakuPreview.setScrubbing(false);
     },
-    onSelection: selection => {
+    onSelection: (selection, source) => {
+      if (source === 'edit' && store.whole.value) {
+        store.whole.value = false;
+        controls();
+      }
       if (preview) composer?.clearMark();
       updateExportSummary(selection);
       activePlayback()?.check();
@@ -495,6 +512,10 @@ export function createApp({
       recordingPlan = new RecordingPlan(mediaApi, recordStreams, recordingController.signal);
       return;
     }
+    for (const [i, part] of next.streams.entries()) {
+      const old = recordStreams[i];
+      if (old?.stream === part.stream && part.end_time > old.end_time) playlists.invalidate(part.stream);
+    }
     const previousEstimate = estimate;
     recordingController?.abort();
     recordingController = new AbortController();
@@ -513,7 +534,7 @@ export function createApp({
     if (backgroundStarted) startEstimate(recordingPlan, recordingController.signal, previousEstimate);
   }
   // The timeline is locked whenever its range cannot change.
-  effect(() => timeline.lock(store.busy.value || !store.ready.value || store.whole.value));
+  effect(() => timeline.lock(store.busy.value || !store.ready.value));
   function controls() {
     const route = parseSubmissionUrl(readPageUrl());
     batch(() => {
@@ -717,6 +738,7 @@ export function createApp({
     recordStreams = streams;
     segments = segmentBounds(record, streams, total);
     thumbnails.load(record, streams, {defer: true, onFrames: () => player.refreshStill?.()});
+    store.whole.value = Boolean(record.live);
     selectSegment(record.live ? segments.length - 1 : 0);
     ready = true;
     player.refreshStill?.();
@@ -743,18 +765,12 @@ export function createApp({
     controls();
   }
   function selectSegment(index) {
-    const bounds = segments[index],
-      stream = recordStreams[index];
+    const bounds = segments[index];
     segmentIndex = index;
     player.pause();
     timeline.reset(bounds);
-    clipSelection = store.whole.value ? {...bounds} : null;
-    // Live recordings open near the newest picture; replays open at the segment start.
-    seekTo(
-      record.live && index === segments.length - 1
-        ? Math.max(bounds.start, stream.end_time - record.start - 15)
-        : bounds.start,
-    );
+    clipSelection = null;
+    seekTo(bounds.start);
     renderSegments();
   }
   // Keeps the selection and position. Only a recording that never opened starts over.
@@ -960,7 +976,6 @@ export function createApp({
     togglePlayback: () => activePlayback()?.toggle(),
     // While submitting, the editor underneath takes no keys.
     isActive: () => ready && !controller && isOpen() && !composer?.view.value.open,
-    isWhole: () => store.whole.value,
     keys: preview ? {c: () => void setCover()} : {},
   });
   bindShortcut({

@@ -281,7 +281,7 @@ function Side({extras}) {
 // Two steps: cut (player, timeline, marks), then submit, which takes the whole area.
 // The editor stays mounted underneath so going back is instant.
 export function Editor({store, actions}) {
-  const locked = store.busy.value || !store.ready.value || store.whole.value;
+  const locked = store.busy.value || !store.ready.value;
   const extras = store.extras.value;
   const props = {store, actions, locked, extras};
   const composing = Boolean(extras?.composer?.view.value.open);

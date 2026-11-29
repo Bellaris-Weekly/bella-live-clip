@@ -60,6 +60,7 @@ function playerFixture(clips, options = {}) {
   const video = new EventTarget();
   Object.assign(video, {
     currentTime: 0,
+    paused: true,
     readyState: 0,
     seeking: false,
     requestVideoFrameCallback(callback) {

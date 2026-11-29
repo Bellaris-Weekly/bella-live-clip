@@ -137,6 +137,101 @@ async function inPage(action, argument) {
   }
 }
 
+test('whole recording follows new playable footage through fullscreen, pausing and the first trim', async t => {
+  const page = await browser.newPage({reducedMotion: 'reduce'});
+  t.after(() => page.close());
+  const {outputFiles} = await build({
+    entryPoints: ['tools/tests/browser/live-growth.js'],
+    bundle: true,
+    format: 'iife',
+    write: false,
+    loader: {'.css': 'text', '.txt': 'text'},
+    jsx: 'automatic',
+    jsxImportSource: 'preact',
+  });
+  const playlist = await readFile(path.join(directory, 'v.m3u8'), 'utf8');
+  await page.route('**/growth-*.m3u8', route => {
+    const count = Number(
+      route
+        .request()
+        .url()
+        .match(/growth-(\d+)/)[1],
+    );
+    const body =
+      playlist
+        .split('#EXTINF:')
+        .slice(0, count + 1)
+        .join('#EXTINF:') + '#EXT-X-ENDLIST\n';
+    return route.fulfill({body});
+  });
+  await page.goto(origin);
+  await page.addScriptTag({content: outputFiles[0].text});
+  const video = page.locator('#fullVideo'),
+    whole = page.locator('#wholeRecording');
+  await page.waitForFunction(() => window.liveGrowth.app.root.getElementById('fullVideo').readyState >= 2);
+  assert.equal(await whole.isChecked(), true);
+  assert.ok(await video.evaluate(v => v.paused && v.currentTime < 0.5));
+
+  const grow = duration =>
+    page.evaluate(async duration => {
+      window.liveGrowth.state.duration = duration;
+      await window.liveGrowth.poll();
+    }, duration);
+  const reached = end =>
+    page.waitForFunction(
+      end => {
+        const v = window.liveGrowth.app.root.getElementById('fullVideo');
+        return v.seekable.length && v.seekable.end(0) > end && v.duration > end;
+      },
+      end,
+      {timeout: 10000},
+    );
+  await page.locator('#playerWrap').evaluate(el => el.requestFullscreen());
+  await video.evaluate(async v => {
+    v.muted = true;
+    v.currentTime = 8;
+    await v.play();
+  });
+  await page.waitForFunction(() => {
+    const v = window.liveGrowth.app.root.getElementById('fullVideo');
+    return v.currentTime > 9.8 && v.readyState < 3 && !v.paused;
+  });
+  await grow(20);
+  await reached(19);
+  await page.waitForFunction(() => window.liveGrowth.app.root.getElementById('fullVideo').currentTime > 10.5);
+  await video.evaluate(v => v.pause());
+  const pausedAt = await video.evaluate(v => v.currentTime);
+  await grow(30);
+  await reached(29);
+  assert.equal(await video.evaluate(v => v.currentTime), pausedAt);
+  await page.evaluate(() => document.exitFullscreen());
+  assert.equal(await page.locator('#endHandle').getAttribute('aria-valuenow'), '30.000');
+  const track = await page.locator('#timeline').boundingBox();
+  await page.mouse.click(track.x + track.width / 2, track.y + track.height / 2);
+  assert.equal(await whole.isChecked(), true);
+  const handle = await page.locator('#endHandle').boundingBox();
+  await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(track.x + track.width * 0.7, track.y + track.height / 2, {steps: 5});
+  await page.mouse.up();
+  assert.equal(await whole.isChecked(), false);
+  const end = Number(await page.locator('#endHandle').getAttribute('aria-valuenow'));
+  assert.ok(end > 19 && end < 23, String(end));
+  await page.locator('#playerWrap').evaluate(el => el.requestFullscreen());
+  await grow(33);
+  await reached(32);
+  assert.equal(Number(await page.locator('#endHandle').getAttribute('aria-valuenow')), end);
+  await video.evaluate(async (v, end) => {
+    v.currentTime = end - 1;
+    await v.play();
+  }, end);
+  await page.waitForFunction(() => window.liveGrowth.app.root.getElementById('fullVideo').paused);
+  assert.ok(Math.abs((await video.evaluate(v => v.currentTime)) - end) < 1 / 30);
+  await page.evaluate(() => document.exitFullscreen());
+  await whole.check();
+  assert.equal(await page.locator('#endHandle').getAttribute('aria-valuenow'), '33.000');
+});
+
 for (const sparse of [false, true]) {
   test(`playback marker advances before and after trimming with timeupdate ${sparse ? 'suppressed' : 'enabled'}`, async t => {
     const page = await browser.newPage({reducedMotion: 'reduce'});
@@ -260,27 +355,20 @@ for (const paused of [false, true]) {
   }
 }
 
-test('fullscreen playback in a shadow root seeks outside the selection and constrains again on exit', async () => {
-  const result = await inPage('fullscreenPlayback', {});
-  assert.deepEqual(result.errors, []);
-  assert.notEqual(result.initialFrame, null);
-  assert.equal(result.retargeted, true, 'the document retargets fullscreen to the shadow host');
-  for (const position of result.positions) {
-    assert.notEqual(position.framedAt, null, `decoded frame after seeking to ${position.target}`);
-    assert.equal(
-      position.paused,
-      false,
-      `fullscreen playback continues beyond either trim boundary: ${JSON.stringify(result)}`,
-    );
-    assert.ok(
-      position.time >= position.target && position.time < position.target + 2,
-      `seek to ${position.target} remained at ${position.time}`,
-    );
-  }
-  assert.notEqual(result.exitFrame, null);
-  assert.equal(result.exitPaused, true, 'exiting fullscreen enforces the selection end');
-  assert.ok(Math.abs(result.exitTime - 15) < 0.2, `exit stopped at ${result.exitTime}`);
-});
+for (const container of [false, true]) {
+  test(`fullscreen keeps trim boundaries in the shadow-root ${container ? 'container' : 'video'}`, async () => {
+    const result = await inPage('fullscreenPlayback', {container});
+    assert.deepEqual(result.errors, []);
+    assert.notEqual(result.initialFrame, null);
+    assert.equal(result.retargeted, true);
+    const [before, after] = result.positions;
+    assert.ok(before.time >= 10 && before.time < 12 && !before.paused, JSON.stringify(before));
+    assert.ok(Math.abs(after.time - 15) < 0.2 && after.paused, JSON.stringify(after));
+    assert.notEqual(result.exitFrame, null);
+    assert.equal(result.exitPaused, true);
+    assert.ok(Math.abs(result.exitTime - 15) < 0.2);
+  });
+}
 
 test('a fragment opening on a keyframe yields a real picture from its first media box', async () => {
   const result = await inPage('fragmentStill', {segment: '/seg000.m4s'});
@@ -610,19 +698,6 @@ test('fullscreen danmaku redraws between 30 fps video frames without hiding the 
   } finally {
     await page.close();
   }
-});
-
-test('container fullscreen in a shadow root plays outside the selection and constrains again on exit', async () => {
-  const result = await inPage('fullscreenPlayback', {container: true});
-  assert.equal(result.retargeted, true);
-  assert.deepEqual(result.errors, []);
-  for (const position of result.positions) {
-    assert.notEqual(position.framedAt, null);
-    assert.equal(position.paused, false);
-    assert.ok(Math.abs(position.time - position.target) < 1);
-  }
-  assert.equal(result.exitPaused, true);
-  assert.ok(Math.abs(result.exitTime - 15) < 0.2);
 });
 
 test('slow live windows keep existing danmaku moving, including a pause during the pending read', async () => {

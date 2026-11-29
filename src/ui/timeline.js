@@ -125,12 +125,12 @@ export function createTimeline({
     zoomTarget = null;
     track.classList.remove('refitting');
   }
-  function setSelection(next, refit = false) {
+  function setSelection(next, refit = false, source) {
     validateRange(next.start, next.end, total, min);
     stopZoom();
     selection = next;
     render();
-    onSelection({...selection});
+    onSelection({...selection}, source);
     if (refit) fitView();
   }
   function fitView() {
@@ -181,6 +181,7 @@ export function createTimeline({
     drag.moved ||= Math.abs(x - drag.x) >= 3;
     const rect = track.getBoundingClientRect();
     const previewOnly = drag.type === 'playhead' || (drag.type === 'selection' && !drag.moved);
+    const previous = selection;
     let target;
     if (previewOnly)
       target = clamp(drag.view.start + ((x - rect.left) / rect.width) * (drag.view.end - drag.view.start), min, total);
@@ -196,7 +197,7 @@ export function createTimeline({
     if (previewOnly) renderPlayhead();
     else {
       render(rect.width);
-      onSelection({...selection});
+      if (selection.start !== previous.start || selection.end !== previous.end) onSelection({...selection}, 'edit');
     }
     onPreview(target);
   }
@@ -346,7 +347,7 @@ export function createTimeline({
     } else {
       const next = moveBoundary(selection, type, selection[type] + delta, total, min);
       current = next[type];
-      setSelection(next, true);
+      setSelection(next, true, 'edit');
     }
     onPreview(current);
     onScrubEnd?.(current);

@@ -2,11 +2,11 @@ import {isEditing} from '../ui/shortcuts.js';
 import {formatTimeRange, parseTime} from '../shared/format.js';
 
 // Setting the selection by button, typed time or key.
-export function bindEditorInput({root, timeline, status, getPlayer, togglePlayback, isActive, isWhole, keys = {}}) {
+export function bindEditorInput({root, timeline, status, getPlayer, togglePlayback, isActive, keys = {}}) {
   const $ = id => root.getElementById(id);
   function applySelection(next, handle) {
     try {
-      timeline.setSelection(next, true);
+      timeline.setSelection(next, true, 'edit');
       handle?.focus({preventScroll: true});
       status('');
     } catch (e) {
@@ -45,7 +45,6 @@ export function bindEditorInput({root, timeline, status, getPlayer, togglePlayba
         e.ctrlKey ||
         e.metaKey ||
         isEditing(e) ||
-        (isWhole() && e.key !== ' ') ||
         (e.key === ' ' && e.target.closest?.('button:not([data-handle])'))
       )
         return;

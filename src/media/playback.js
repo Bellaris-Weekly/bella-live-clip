@@ -1,4 +1,3 @@
-// Inline playback stays inside the selection; fullscreen plays the whole video.
 // Seeks can land slightly short of a cut point (stream ends are clamped), so
 // positions within EDGE of a cut count as being on it.
 const EDGE = 0.05;
@@ -10,7 +9,6 @@ export function createPlayback(video, onError, {getRange, position, seek}) {
   let scrubbing = false,
     resume = false,
     timer;
-  const playbackRange = () => (isVideoFullscreen(video) ? null : getRange());
   const clearTimer = () => {
     clearTimeout(timer);
     timer = undefined;
@@ -21,7 +19,7 @@ export function createPlayback(video, onError, {getRange, position, seek}) {
       if (error.name !== 'AbortError') onError(error.message, true);
     });
   function constrain(restart = false) {
-    const range = playbackRange();
+    const range = getRange();
     if (!range) return true;
     const time = position();
     const atEnd = time >= range.end - EDGE;
@@ -40,7 +38,7 @@ export function createPlayback(video, onError, {getRange, position, seek}) {
   function check() {
     clearTimer();
     if (scrubbing || video.paused || video.seeking || video.readyState < 2) return;
-    const range = playbackRange();
+    const range = getRange();
     if (!range) return;
     if (position() < range.start - EDGE) {
       play();

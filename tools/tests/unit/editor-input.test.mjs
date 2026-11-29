@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
 import {bindEditorInput} from '../../../src/app/editor-input.js';
 
-function fixture(t, whole = false) {
+function fixture(t) {
   const dom = new JSDOM(
     '<!doctype html><div id="editPage"><div id="timeline" tabindex="0"></div><button id="startHandle" data-handle="start"></button><button id="endHandle" data-handle="end"></button><button id="markStart"></button><input id="selectionStart"><input id="selectionEnd"></div>',
   );
@@ -15,13 +15,12 @@ function fixture(t, whole = false) {
     timeline: {
       handleKeyDown() {},
       getSelection: () => ({start: 20, end: 60}),
-      setSelection: () => calls.push('selection'),
+      setSelection: (_range, _refit, source) => calls.push(source),
     },
     status() {},
     getPlayer: () => ({position: () => 40}),
     togglePlayback: () => calls.push('playback'),
     isActive: () => true,
-    isWhole: () => whole,
   });
   return {
     calls,
@@ -55,9 +54,9 @@ test('长按空格只切换一次，输入法和系统组合键不触发编辑�
   assert.deepEqual(f.calls, ['playback']);
 });
 
-test('整场模式保留空格播放暂停，但禁止快捷键改变出入点', t => {
-  const f = fixture(t, true);
+test('I / O 标记为用户编辑，空格只播放暂停', t => {
+  const f = fixture(t);
   assert.equal(f.key('timeline', ' ').defaultPrevented, true);
-  for (const key of ['i', 'o']) assert.equal(f.key('timeline', key).defaultPrevented, false);
-  assert.deepEqual(f.calls, ['playback']);
+  for (const key of ['i', 'o']) assert.equal(f.key('timeline', key).defaultPrevented, true);
+  assert.deepEqual(f.calls, ['playback', 'edit', 'edit']);
 });
