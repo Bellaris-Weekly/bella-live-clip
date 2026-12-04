@@ -209,7 +209,11 @@ test('正常导出持续上报实时等待，成功后终止心跳并保留同�
   assert.equal(logs.at(-1).context.throughput.fps, 15);
   assert.equal(logs.at(-1).context.result.writtenBytes, 4096);
   assert.equal(new Set(logs.map(item => item.context.operation.id)).size, 1);
-  assert.equal(new Set(logs.map(item => item.id)).size, logs.length);
+  assert.equal(new Set(logs.map(item => item.id)).size, 1);
+  assert.deepEqual(
+    logs.map(item => item.context.operation.sequence),
+    [0, 1, 2, 3],
+  );
   assert.equal(timers.size, 0);
 });
 

@@ -1,5 +1,5 @@
 import {Input, BlobSource, MP4, VideoSampleSink, EncodedPacketSink} from 'mediabunny';
-import {loadEmotes} from '../../../src/danmaku/emotes.js';
+import {createEmoteAssets, loadEmoteCatalog} from '../../../src/danmaku/emotes.js';
 import {exportSelection, readExportDimensions} from '../../../src/media/export.js';
 
 window.exportDanmaku = async ({meta, real = false, qhd = false, cancel = false}) => {
@@ -91,7 +91,9 @@ window.exportDanmaku = async ({meta, real = false, qhd = false, cancel = false})
       snapshots.push({time, width: canvas.width, height: canvas.height});
     }
     if (!real) {
-      const resources = await loadEmotes([{text: '[花]'}], 1, 15);
+      const selected = await loadEmoteCatalog(1);
+      const resources = createEmoteAssets(new Set(['[花]']), selected, 15);
+      await resources.assets.get('[花]').prepare(Infinity);
       animationFrames = resources.assets.get('[花]').frames.length;
       resources.close();
     }

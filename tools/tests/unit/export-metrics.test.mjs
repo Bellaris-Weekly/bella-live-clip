@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createExportMetrics} from '../../../src/media/export-metrics.js';
+import {performanceLog} from '../../../src/shared/performance-log.js';
 
 test('overlapping stage waits are independent of elapsed time; snapshots stay immutable', () => {
   let time = 0;
@@ -88,4 +89,21 @@ test('first frame is recorded once and long task observation drains and disconne
   assert.equal(metrics.snapshot().firstFrameMs, 100);
   assert.equal(metrics.snapshot().counters.longTaskMs, 240);
   assert.equal(metrics.snapshot().counters.longTasks, 3);
+});
+
+test('avatar and super-chat metrics survive performanceLog and unregistered metric names throw', () => {
+  let time = 0;
+  const metrics = createExportMetrics({now: () => time});
+  const stop = metrics.start('avatarFetch');
+  time = 15;
+  stop();
+  metrics.add('avatarFailures', 2);
+  metrics.gauge('droppedSuperChats', 3);
+  const logged = performanceLog(metrics.snapshot());
+  assert.deepEqual(logged.stages.avatarFetch, {count: 1, totalMs: 15, maxMs: 15});
+  assert.equal(logged.counters.avatarFailures, 2);
+  assert.deepEqual(logged.gauges.droppedSuperChats, {current: 3, peak: 3});
+  assert.throws(() => metrics.start('unknownStage'), /未登记的性能阶段指标/);
+  assert.throws(() => metrics.add('unknownCounter'), /未登记的性能计数指标/);
+  assert.throws(() => metrics.gauge('unknownGauge', 1), /未登记的性能水位指标/);
 });

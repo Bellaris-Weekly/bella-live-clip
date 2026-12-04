@@ -10,7 +10,7 @@ import {createVersionControl} from '../ui/version.js';
 import css from '../ui/theme.css';
 import {mountApp} from '../ui/app.jsx';
 import {createStore, toast} from './store.js';
-import {createScreenshotControls} from '../ui/live-screenshot.js';
+import {captureVideoPng, formatScreenshotFileName} from '../ui/live-screenshot.js';
 import {downloadScreenshot} from './live-screenshot.js';
 import {createTimeline} from '../ui/timeline.js';
 import {bindPreviewCorners} from '../ui/preview-corners.js';
@@ -74,11 +74,6 @@ export function createApp({
   const allowed = () => !preview || Boolean(studio?.identity());
   // Live clips default to lossless; video clips keep their exact cut, as they always have.
   const exportModes = {live: get('exportMode.live', 'copy'), submission: get('exportMode.submission', 'precise')};
-  if (get('danmaku.enabled', false)) {
-    exportModes.live = 'danmaku';
-    set('exportMode.live', 'danmaku');
-    set('danmaku.enabled', false);
-  }
   const store = createStore({
     member: MEMBERS.find(m => m.room === room) || MEMBERS.find(m => m.id === get('member', 'bella')) || MEMBERS[0],
     exportMode: exportModes.live,
@@ -185,6 +180,7 @@ export function createApp({
     markStart: () => editorInput.markStart(),
     markEnd: () => editorInput.markEnd(),
     stepFrame: direction => void stepFrame(direction),
+    screenshot: () => void captureScreenshot(),
     setCover: () => void setCover(),
     typeTime: (edge, value) => editorInput.typeTime(edge, value),
     versionClick: event => versionControl.click(event),
@@ -224,15 +220,24 @@ export function createApp({
   let exporter = null,
     editorInput = null;
   const status = (text, error = false) => (store.status.value = {text, error});
-  createScreenshotControls({
-    rootDocument: document,
-    getVideo: () => (ready ? player.getScreenshotVideo() : null),
-    getIdentity: () => ({
-      streamerName: isSubmission() ? record.uploader || record.title : record?.member,
-      roomId: record?.room,
-    }),
-    download: (blob, name) => downloadScreenshot(document, blob, name),
-  })($('previewScreenshot'));
+  let capturingScreenshot = false;
+  async function captureScreenshot() {
+    if (capturingScreenshot) return;
+    capturingScreenshot = true;
+    try {
+      const targetVideo = ready ? player.getScreenshotVideo() : null;
+      const fileName = formatScreenshotFileName(new Date(), {
+        streamerName: isSubmission() ? record.uploader || record.title : record?.member,
+        roomId: record?.room,
+      });
+      const blob = await captureVideoPng(targetVideo, document);
+      await downloadScreenshot(document, blob, fileName);
+    } catch (error) {
+      toast(store, error.name === 'SecurityError' ? '浏览器不允许截图' : error.message, {error: true});
+    } finally {
+      capturingScreenshot = false;
+    }
+  }
   const seekTo = t => {
     player?.seek(t);
     timeline.setCurrent(t);
@@ -355,8 +360,7 @@ export function createApp({
       return true;
     },
     onPreview: t => {
-      if (playerKind === 'live') player.scrub(t);
-      else player?.seek(t);
+      player?.scrub(t);
       updateClock(t);
     },
     onScrubStart: ({type}) => {
@@ -454,6 +458,7 @@ export function createApp({
         ? createSubmissionPlayer({
             ...options,
             canvas: $('pageMirror'),
+            fullscreenTarget: $('playerWrap'),
             getVideo: () =>
               document.querySelector('.bpx-player-container video, .bilibili-player-video video') ??
               document.querySelector('video'),

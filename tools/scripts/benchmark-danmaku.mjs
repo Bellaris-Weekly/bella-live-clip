@@ -38,7 +38,7 @@ try {
       import {Input, BlobSource, MP4} from 'mediabunny';
       import {convertInput} from './src/media/export.js';
       import {createExportMetrics} from './src/media/export-metrics.js';
-      import {createDanmakuCompositor as current} from './src/danmaku/compositor.js';
+      import {createDanmakuPainter} from './src/danmaku/compositor.js';
       import {createDanmakuCompositor as reference} from './tools/tests/fixtures/danmaku-compositor-reference.js';
       window.measure = async ({implementation, scene}) => {
         const input = new Input({source:new BlobSource(await (await fetch('/input.mp4')).blob()),formats:[MP4]});
@@ -46,9 +46,10 @@ try {
           text:'这是一条用于测量绘制性能的弹幕 '+(i%20), time:-10+i*.08, order:i,
           mode:scene==='fixed'?5:(i%8===0?5:1), color:0xffffff,
         }));
-        const compositor=await (implementation==='reference'?reference:current)({room:1}, {
-          origin:0,start:0,end:3,sourceTime:t=>t,width:1920,height:1080,adjustment:0,
-        });
+        const options = {origin:0,start:0,end:3,sourceTime:t=>t,width:1920,height:1080,adjustment:0};
+        const compositor=implementation==='reference'
+          ? await reference({room:1}, options)
+          : createDanmakuPainter(window.events, {assets:new Map(), close(){}}, options);
         const started=performance.now();
         const metrics=createExportMetrics();
         try {
@@ -68,10 +69,9 @@ try {
         setup(build) {
           build.onLoad({filter: /src\/danmaku\/archive\.js$/}, () => ({
             contents: `
-        export async function loadComments(){return window.events}
+        export function createCommentReader(){return {async read(){return window.events},async close(){}}}
         export function boundedFetch(){throw new Error('Unexpected emote request')}
         export function publicUrl(){} export function readJson(){}
-        export function createCommentReader(){throw new Error('Unexpected streaming reader')}
         export function prepareComments(){throw new Error('Unexpected archive preparation')}
       `,
             loader: 'js',

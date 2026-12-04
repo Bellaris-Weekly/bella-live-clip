@@ -263,9 +263,7 @@ export function createMarksSession({
     shared: screenshotShortcut,
     actionId: 'clip-mark',
     onConflict: () => notify('快捷键已被占用'),
-    accepts: value =>
-      !matchesShortcut(value, normalizeShortcut(get('shortcut', DEFAULT_SHORTCUT)) || DEFAULT_SHORTCUT) &&
-      !matchesShortcut(value, DEFAULT_SHORTCUT),
+    accepts: value => !matchesShortcut(value, normalizeShortcut(get('shortcut', DEFAULT_SHORTCUT)) || DEFAULT_SHORTCUT),
     onChange: text => (state.shortcut.value = text),
   });
   const authChanged = () => {

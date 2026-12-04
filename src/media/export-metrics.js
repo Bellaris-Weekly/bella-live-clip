@@ -1,3 +1,5 @@
+import {METRIC_COUNTERS, METRIC_GAUGES, METRIC_STAGES} from '../shared/performance-log.js';
+
 // Elapsed waits, not CPU timings: stages can overlap and must not be summed.
 const BUCKETS = [1, 4, 16, 50, 100, 250, 1000, 5000, 15000, 60000, Infinity];
 export function createExportMetrics({now = () => performance.now(), observeLongTasks = false} = {}) {
@@ -24,6 +26,7 @@ export function createExportMetrics({now = () => performance.now(), observeLongT
   }
   return {
     start(name) {
+      if (!METRIC_STAGES.has(name)) throw new Error(`未登记的性能阶段指标：${name}`);
       const from = now();
       const pending = active.get(name) ?? new Set();
       active.set(name, pending);
@@ -45,9 +48,11 @@ export function createExportMetrics({now = () => performance.now(), observeLongT
       };
     },
     add(name, value = 1) {
+      if (!METRIC_COUNTERS.has(name)) throw new Error(`未登记的性能计数指标：${name}`);
       if (Number.isFinite(value)) counters[name] = (counters[name] ?? 0) + value;
     },
     gauge(name, value) {
+      if (!METRIC_GAUGES.has(name)) throw new Error(`未登记的性能水位指标：${name}`);
       if (!Number.isFinite(value)) return;
       const prior = gauges[name];
       gauges[name] = {current: value, peak: Math.max(prior?.peak ?? value, value)};

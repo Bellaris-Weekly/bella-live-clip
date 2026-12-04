@@ -1,10 +1,15 @@
 // Seeks can land slightly short of a cut point (stream ends are clamped), so
 // positions within EDGE of a cut count as being on it.
 const EDGE = 0.05;
-const isVideoFullscreen = video => {
-  const element = video.getRootNode?.().fullscreenElement;
-  return element === video || Boolean(element?.contains?.(video));
+const isElementFullscreen = target => {
+  const element = target.getRootNode?.().fullscreenElement;
+  return element === target || Boolean(element?.contains?.(target));
 };
+// pause() and source reloads abort pending play requests during normal interaction.
+export const playMedia = (media, onError) =>
+  media.play().catch(error => {
+    if (error.name !== 'AbortError') onError(error.message, true);
+  });
 export function createPlayback(video, onError, {getRange, position, seek}) {
   let scrubbing = false,
     resume = false,
@@ -13,11 +18,7 @@ export function createPlayback(video, onError, {getRange, position, seek}) {
     clearTimeout(timer);
     timer = undefined;
   };
-  // pause() and source reloads abort pending play requests during normal interaction.
-  const playVideo = () =>
-    video.play().catch(error => {
-      if (error.name !== 'AbortError') onError(error.message, true);
-    });
+  const playVideo = () => playMedia(video, onError);
   function constrain(restart = false) {
     const range = getRange();
     if (!range) return true;
@@ -83,23 +84,51 @@ export function createPlayback(video, onError, {getRange, position, seek}) {
   };
 }
 
+export function bindSurfaceControls(
+  surface,
+  {onToggle, onError, fullscreenTarget = surface, nativeFullscreenControls = false, keyboard = false} = {},
+) {
+  const fullscreen = () => isElementFullscreen(surface);
+  const onClick = event => {
+    if ((!nativeFullscreenControls || !fullscreen()) && event.detail === 1) onToggle();
+  };
+  const onDblClick = () => {
+    if (!fullscreen()) void fullscreenTarget.requestFullscreen().catch(error => onError(error.message, true));
+  };
+  const onKeyDown = event => {
+    if (event.key === ' ' || event.key === 'Enter') {
+      event.preventDefault();
+      event.stopPropagation();
+      onToggle();
+    }
+  };
+  surface.addEventListener('click', onClick);
+  surface.addEventListener('dblclick', onDblClick);
+  if (keyboard) surface.addEventListener('keydown', onKeyDown);
+  return () => {
+    surface.removeEventListener('click', onClick);
+    surface.removeEventListener('dblclick', onDblClick);
+    if (keyboard) surface.removeEventListener('keydown', onKeyDown);
+  };
+}
+
 // Keep native media controls, but include the overlay in the fullscreen tree.
 export function bindVideoControls(video, playback, onError, {fullscreenTarget = video, exitButton} = {}) {
-  const fullscreen = () => isVideoFullscreen(video);
   const sync = () => {
-    video.controls = fullscreen();
+    video.controls = isElementFullscreen(video);
     // The native fullscreen button targets only <video>, excluding siblings.
     if (fullscreenTarget !== video) video.controlsList?.add('nofullscreen');
   };
   exitButton?.addEventListener('click', () => {
-    if (fullscreen()) void video.ownerDocument.exitFullscreen().catch(error => onError(error.message, true));
+    if (isElementFullscreen(fullscreenTarget))
+      void video.ownerDocument.exitFullscreen().catch(error => onError(error.message, true));
   });
   video.ownerDocument.addEventListener('fullscreenchange', sync);
-  video.addEventListener('click', event => {
-    if (!fullscreen() && event.detail === 1) playback.toggle();
-  });
-  video.addEventListener('dblclick', () => {
-    if (!fullscreen()) void fullscreenTarget.requestFullscreen().catch(error => onError(error.message, true));
+  bindSurfaceControls(video, {
+    onToggle: () => playback.toggle(),
+    onError,
+    fullscreenTarget,
+    nativeFullscreenControls: true,
   });
   sync();
 }

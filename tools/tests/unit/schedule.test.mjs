@@ -7,6 +7,7 @@ import {
   scheduleMonths,
   ScheduleService,
 } from '../../../src/services/schedule.js';
+import {SCHEDULE_MEMBERS} from '../../../src/domain/records.js';
 
 const calendar = (...events) => ['BEGIN:VCALENDAR', ...events, 'END:VCALENDAR'].join('\r\n');
 const event = ({
@@ -36,14 +37,13 @@ const record = (time = '2026-06-05T12:02:00Z', room = 22632424) => ({
   end: Date.parse(time) / 1000 + 7200,
   title: '录像原标题',
 });
-const face = uid => JSON.stringify({code: 0, data: {info: {face: `https://i0.hdslb.com/${uid}.jpg`}}});
 function requester(ics = calendar(event())) {
   const calls = [];
   return {
     calls,
     request: async (url, options) => {
       calls.push({url, options});
-      return {data: url.endsWith('.ics') ? ics : face(new URL(url).searchParams.get('uid'))};
+      return {data: ics};
     },
   };
 }
@@ -124,7 +124,7 @@ test('month requests use Beijing boundaries including adjacent year, independent
   assert.deepEqual(scheduleMonths(Date.parse('2026-06-05T23:50:00Z') / 1000), ['2026-06']);
 });
 
-test('enrich copies recordings, preserves original metadata, and fetches avatars anonymously once', async () => {
+test('enrich copies recordings, preserves original metadata, and reuses configured member faces', async () => {
   const mock = requester();
   const service = new ScheduleService(mock.request);
   const original = record();
@@ -144,13 +144,13 @@ test('enrich copies recordings, preserves original metadata, and fetches avatars
       ['id', 'name', 'color', 'avatar'],
     ],
   );
-  assert.match(result.records[0].schedule.participants[0].avatar, /672353429\.jpg$/);
-  assert.equal(mock.calls.length, 3);
+  assert.equal(result.records[0].schedule.participants[0].avatar, SCHEDULE_MEMBERS[0].face);
+  assert.equal(mock.calls.length, 1);
   assert.ok(mock.calls.every(call => call.options.auth === false));
   await service.enrich([original]);
-  assert.equal(mock.calls.length, 3);
+  assert.equal(mock.calls.length, 1);
   await service.enrich([original], {refresh: true});
-  assert.equal(mock.calls.length, 4);
+  assert.equal(mock.calls.length, 2);
 });
 
 test('successful calendars expire after one hour', async t => {
@@ -187,7 +187,7 @@ test('cross-month recordings need complete candidate sets and can match prior-mo
       if (fail) throw new Error('unavailable');
       return {data: calendar()};
     }
-    return {data: url.endsWith('.ics') ? calendar(event({start: '20261231T155000Z'})) : face('test')};
+    return {data: calendar(event({start: '20261231T155000Z'}))};
   });
   const input = [record('2027-01-01T00:05:00+08:00')];
   const first = await service.enrich(input);
@@ -197,7 +197,7 @@ test('cross-month recordings need complete candidate sets and can match prior-mo
   assert.equal((await service.enrich(input)).records[0].schedule.type, '双播');
 });
 
-test('network and malformed calendar failures are retried; avatar failures preserve schedule and retry', async () => {
+test('network and malformed calendar failures are retried without caching errors', async () => {
   for (const failure of [
     () => {
       throw new Error('offline');
@@ -205,36 +205,27 @@ test('network and malformed calendar failures are retried; avatar failures prese
     () => ({data: '<html>error</html>'}),
   ]) {
     let failedOnce = false;
-    const service = new ScheduleService(async url => {
+    const service = new ScheduleService(async () => {
       if (!failedOnce) {
         failedOnce = true;
         return failure();
       }
-      return {data: url.endsWith('.ics') ? calendar(event()) : face('test')};
+      return {data: calendar(event())};
     });
     assert.equal((await service.enrich([record()])).failed, true);
     assert.equal((await service.enrich([record()])).records[0].schedule.type, '双播');
   }
-  let badFace = true;
-  const service = new ScheduleService(async url => ({
-    data: url.endsWith('.ics') ? calendar(event()) : badFace ? '{"code":-1}' : face('test'),
-  }));
-  const result = await service.enrich([record()]);
-  assert.equal(result.failed, false);
-  assert.ok(result.records[0].schedule.participants.every(member => member.avatar === null));
-  badFace = false;
-  assert.ok((await service.enrich([record()])).records[0].schedule.participants.every(member => member.avatar));
 });
 
-test('cancellation is propagated before work, during calendars, and during avatars', async () => {
-  for (const stage of ['before', 'calendar', 'avatar']) {
+test('cancellation is propagated before work and during calendars', async () => {
+  for (const stage of ['before', 'calendar']) {
     const controller = new AbortController();
     let calls = 0;
-    const service = new ScheduleService(async (url, {signal}) => {
+    const service = new ScheduleService(async (_, {signal}) => {
       calls++;
       assert.equal(signal, controller.signal);
-      if (stage === 'calendar' || (stage === 'avatar' && !url.endsWith('.ics'))) controller.abort();
-      return {data: url.endsWith('.ics') ? calendar(event()) : face('test')};
+      if (stage === 'calendar') controller.abort();
+      return {data: calendar(event())};
     });
     if (stage === 'before') controller.abort();
     await assert.rejects(service.enrich([record()], {signal: controller.signal}), {name: 'AbortError'});

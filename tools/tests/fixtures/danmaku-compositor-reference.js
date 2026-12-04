@@ -1,7 +1,14 @@
 // Full-frame pixel oracle. Appearance defaults come from 2.13.1; scrolling follows the shared contract.
 import {VideoSample} from 'mediabunny';
-import {loadComments} from '../../../src/danmaku/archive.js';
-import {loadEmotes, textTokens, emoteFrame} from '../../../src/danmaku/emotes.js';
+import {createCommentReader} from '../../../src/danmaku/archive.js';
+import {
+  loadEmoteCatalog,
+  referencedEmotes,
+  createEmoteAssets,
+  textTokens,
+  emoteFrame,
+} from '../../../src/danmaku/emotes.js';
+import {mapConcurrent} from '../../../src/shared/concurrent.js';
 import {DanmakuLayout} from './danmaku-layout-reference.js';
 import {commentPreroll} from '../../../src/danmaku/super-chat.js';
 // Ordinary-comment reference using the shared scroll-speed lookback.
@@ -14,21 +21,32 @@ const FONT =
 
 export async function createDanmakuCompositor(
   record,
-  {origin, start, end, sourceTime, width, height, adjustment, signal, fetcher, appearance = {}},
+  {origin, start, end, sourceTime, width, height, adjustment, signal, fetcher, prepared, appearance = {}},
 ) {
   if (width * height > 3840 * 2160) throw new Error('弹幕压制画面超过 4K 内存预算，请选择更低画质。');
-  const events = await loadComments(record, {
-    origin,
-    start: sourceTime(start) - commentPreroll(width, height),
-    end: sourceTime(end),
-    adjustment,
-    signal,
-    fetcher,
-  });
-  const resources = await loadEmotes(events, record.room, ((appearance.fontSize ?? 45) * height) / 1080, {
-    signal,
-    fetcher,
-  });
+  const reader = createCommentReader(record, {signal, fetcher, prepared, waitForCoverage: false});
+  let events;
+  try {
+    events = await reader.read({
+      origin,
+      start: sourceTime(start) - commentPreroll(width, height),
+      end: sourceTime(end),
+      adjustment,
+      signal,
+    });
+  } finally {
+    await reader.close();
+  }
+  const fontSize = ((appearance.fontSize ?? 45) * height) / 1080;
+  const names = referencedEmotes(events);
+  const selected = names.size ? await loadEmoteCatalog(record.room, {signal, fetcher}) : new Map();
+  const resources = createEmoteAssets(names, selected, fontSize, {signal, fetcher});
+  try {
+    await mapConcurrent([...resources.assets.values()], 3, asset => asset.prepare(Infinity));
+  } catch (error) {
+    resources.close();
+    throw error;
+  }
   return createDanmakuPainter(events, resources, {start, sourceTime, width, height, signal, appearance});
 }
 

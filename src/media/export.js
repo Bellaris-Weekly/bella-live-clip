@@ -1,12 +1,12 @@
-import {measureMediaRequest} from '../shared/media-metrics.js';
 import {Input, BlobSource, MP4, MPEG_TS, EncodedPacketSink, Conversion} from 'mediabunny';
 import {segmentKey, selectPlaylistRange} from './playlist.js';
 import {trimPrecise} from './smart-trim.js';
 import {recordingTime} from './recording-timeline.js';
 import {saveRecording} from './recording.js';
+import {createSegmentProbe} from './recording-download.js';
 import {createMediaOutput} from './file-output.js';
 import {createTemporaryMedia, mediaStorageError} from './temporary-media.js';
-import {requestWithRetry, LIVE_MISSING_RETRIES} from '../services/retry-request.js';
+import {LIVE_MISSING_RETRIES} from '../services/retry-request.js';
 import {createExportMetrics} from './export-metrics.js';
 import {annotate, cleanUp, storageStep} from '../shared/errors.js';
 import {createProgressGate} from '../shared/progress-gate.js';
@@ -182,7 +182,6 @@ export async function exportSelection(
     });
   }
   const missingRetries = record.live ? LIVE_MISSING_RETRIES : 0;
-  const mediaApi = {request: measureMediaRequest(api, metrics)};
   const outputs = [],
     downloaded = new Set();
   let metricsAt = -Infinity,
@@ -244,42 +243,29 @@ export async function exportSelection(
       preparedBlacklist,
       failure,
       saved = false;
-    const entries = new Map(),
-      cache = new Map();
+    const entries = new Map();
     const {group} = plan,
       weight = plan.end - plan.start;
-    async function read(segment) {
-      const key = segmentKey(segment);
-      if (cache.has(key)) return cache.get(key);
+    const recordSegmentRead = (size, key) => {
+      bytes += size;
       resources.add(key);
-      const response = await requestWithRetry(
-        mediaApi,
-        segment.url,
-        {type: 'arraybuffer', range: segment.range, signal},
-        {
-          missingRetries,
-          onRetry(state) {
-            reconnecting = state ? 1 : 0;
-            attempt = state?.attempt ?? 0;
-            report();
-          },
-        },
-      );
-      signal?.throwIfAborted();
-      const data = new Uint8Array(response.data);
-      bytes += data.byteLength;
-      metrics?.add('downloadedBytes', data.byteLength);
       downloaded.add(key);
-      report();
-      cache.set(key, data);
-      // Map plus the two boundary probes. Long undecodable prefixes cannot
-      // accumulate the whole selection in memory.
-      for (const old of cache.keys()) {
-        if (cache.size <= 3) break;
-        if (old !== (group.map && segmentKey(group.map))) cache.delete(old);
-      }
-      return data;
-    }
+    };
+    const probe = createSegmentProbe(api, {
+      signal,
+      missingRetries,
+      metrics,
+      pinnedKey: group.map && segmentKey(group.map),
+      onRead(size, key) {
+        recordSegmentRead(size, key);
+        report();
+      },
+      onRetry(state) {
+        reconnecting = state ? 1 : 0;
+        attempt = state?.attempt ?? 0;
+        report();
+      },
+    });
     try {
       if (danmaku) {
         const [{prepareComments}, {loadEmoteCatalog}, {coerceDanmakuBlacklist, loadDanmakuBlacklist}] =
@@ -318,16 +304,19 @@ export async function exportSelection(
           const {partOrigin, firstVideoDecodeTime} = await import('./replay-clock.js');
           const {streamOrigin} = await import('../danmaku/clock.js');
           const [first, init] = await Promise.all([
-            read(group.firstSegment),
-            group.firstMap ? read(group.firstMap) : null,
+            probe.read(group.firstSegment),
+            group.firstMap ? probe.read(group.firstMap) : null,
           ]);
-          const probe = new Input({source: new BlobSource(new Blob(init ? [init, first] : [first])), formats: [MP4]});
+          const firstInput = new Input({
+            source: new BlobSource(new Blob(init ? [init, first] : [first])),
+            formats: [MP4],
+          });
           try {
-            const track = await probe.getPrimaryVideoTrack();
+            const track = await firstInput.getPrimaryVideoTrack();
             if (!track) throw new Error('首分片没有视频轨，无法对齐弹幕。');
             origin = partOrigin(group.part, firstVideoDecodeTime(first, track.id, await track.getTimeResolution()));
           } finally {
-            probe.dispose();
+            firstInput.dispose();
           }
           // Prefer the archive's measured stream clock; the start-time estimate
           // (whole seconds, about ±3 s) only selects the epoch, else it is the fallback.
@@ -346,27 +335,11 @@ export async function exportSelection(
       const finishExtend = metrics?.start('planExtend');
       let expanded;
       try {
-        expanded = await extendPlan(group, plan, read, signal, Boolean(danmaku));
+        expanded = await extendPlan(group, plan, probe.read, signal, Boolean(danmaku));
       } finally {
         finishExtend?.();
       }
       if (!danmaku) for (const segment of expanded.segments) resources.add(segmentKey(segment));
-      const savingApi = {
-        async request(url, options) {
-          const key = segmentKey({url, range: options.range});
-          resources.add(key);
-          let data = cache.get(key);
-          if (data) {
-            cache.delete(key);
-            return {data};
-          }
-          const response = await mediaApi.request(url, options);
-          bytes += response.data.byteLength;
-          metrics?.add('downloadedBytes', response.data.byteLength);
-          downloaded.add(key);
-          return response;
-        },
-      };
       if (danmaku) {
         destination = await createFile({
           start: plan.offset + plan.start,
@@ -375,7 +348,7 @@ export async function exportSelection(
           count: plans.length,
         });
         const {exportStreamingDanmaku} = await import('./streaming-export.js');
-        const result = await exportStreamingDanmaku(savingApi, record, expanded, plan, {
+        const result = await exportStreamingDanmaku(api, record, expanded, plan, {
           origin,
           adjustment: danmaku.adjustment,
           blacklist: await preparedBlacklist,
@@ -384,6 +357,8 @@ export async function exportSelection(
           createTemporary,
           fileHandle: destination.handle,
           metrics,
+          prefetched: probe.cache,
+          onRead: recordSegmentRead,
           signal,
           abort: error => planController.abort(error),
           onSegment: entry => entries.set(segmentKey(entry.segment), entry),
@@ -418,13 +393,15 @@ export async function exportSelection(
         continue;
       }
       const finishMedia = metrics?.start('mediaPrepare');
-      metrics?.gauge('downloadConcurrency', SELECTION_DOWNLOAD_CONCURRENCY);
       try {
-        await saveRecording(savingApi, [expanded], temporary.handle, {
+        await saveRecording(api, [expanded], temporary.handle, {
           signal,
           concurrency: SELECTION_DOWNLOAD_CONCURRENCY,
           storageTarget: 'temporary',
           missingRetries,
+          metrics,
+          prefetched: probe.cache,
+          onRead: recordSegmentRead,
           onSegment(entry) {
             entries.set(segmentKey(entry.segment), entry);
           },
@@ -439,7 +416,7 @@ export async function exportSelection(
       } finally {
         finishMedia?.();
       }
-      cache.clear();
+      probe.cache.clear();
       signal?.throwIfAborted();
       const file = await storageStep('getFile', 'temporary', () => temporary.handle.getFile());
       input = new Input({source: new BlobSource(file), formats: [MP4]});
@@ -482,7 +459,7 @@ export async function exportSelection(
     } finally {
       exportSignal?.removeEventListener('abort', abortPlan);
       planController.abort();
-      cache.clear();
+      probe.cache.clear();
       // A leftover temporary file is removed by a later export after a day.
       await cleanUp(
         failure,

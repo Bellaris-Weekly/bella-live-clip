@@ -30,9 +30,14 @@ export function createPendingQueue({get, set, keys, client, now = Date.now, chan
   const entries = () =>
     keys()
       .filter(key => key.startsWith(prefix))
-      .map(key => get(key, null))
-      // Legacy entries have no reliable owner; keep them stored without uploading them.
-      .filter(entry => entry && owner() && entry.owner === owner());
+      .flatMap(key => {
+        const entry = get(key, null);
+        if (!entry?.owner || !entry.mark?.id) {
+          set(key, null);
+          return [];
+        }
+        return owner() && entry.owner === owner() ? [entry] : [];
+      });
   function schedule() {
     clearTimeout(timer);
     const next = entries().reduce((min, entry) => Math.min(min, entry.next || 0), Infinity);

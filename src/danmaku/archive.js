@@ -178,30 +178,6 @@ export async function prepareComments(record, {signal, fetcher = fetch} = {}) {
   return {parts, file, metadata};
 }
 
-export async function loadComments(record, {origin, start, end, adjustment = 0, signal, fetcher = fetch, prepared}) {
-  const options = {signal, fetcher};
-  const archive = await (prepared ?? prepareComments(record, options));
-  const events = [],
-    seen = new Set();
-  let retainedBytes = 0;
-  const from = start + origin + PLAYBACK_LATENCY - adjustment;
-  const to = end + origin + PLAYBACK_LATENCY - adjustment;
-  for (const [i, part] of archive.parts.entries()) {
-    signal?.throwIfAborted();
-    const file = i === 0 ? archive.file : await archiveFile(part, options);
-    const rows = await readDanmaku(file, {from, to, signal, metadata: i === 0 ? archive.metadata : undefined});
-    for (const row of rows) {
-      if (seen.has(row.event_id)) continue;
-      seen.add(row.event_id);
-      retainedBytes += String(row.text).length * 2 + 128;
-      if (retainedBytes > 16 * 1024 * 1024) throw new Error('弹幕文字超过内存预算，请缩短选区。');
-      events.push({...row, time: commentTime(row, origin, adjustment), order: Number(row.order)});
-    }
-    if (events.length > MAX_EVENTS) throw new Error('选区内弹幕过多，请缩短选区。');
-  }
-  return events.sort((a, b) => a.time - b.time || a.order - b.order);
-}
-
 // Poll right after the collector's next expected snapshot (plus upload slack)
 // instead of a fixed 10 s. Without a schedule, or when the last poll returned the
 // same snapshot (quiet stream: the collector republishes only every 30 s), keep 10 s.

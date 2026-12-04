@@ -21,12 +21,12 @@ test('sprite compositor preserves direct-text appearance at fractional positions
         setup(build) {
           build.onLoad({filter: /src\/danmaku\/archive\.js$/}, () => ({
             contents:
-              'export async function loadComments(){return window.compositorEvents} export async function boundedFetch(){throw new Error("unexpected avatar fetch")}',
+              'export function createCommentReader(){return {async read(){return window.compositorEvents},async close(){}}} export async function boundedFetch(){throw new Error("unexpected avatar fetch")}',
             loader: 'js',
           }));
           build.onLoad({filter: /src\/danmaku\/emotes\.js$/}, () => ({
             contents: `
-        export async function loadEmotes(events, room, fontSize){return window.compositorAssets(fontSize)}
+        export function createEmoteAssets(names, selected, fontSize){return window.compositorAssets(fontSize)}
         export async function loadEmoteCatalog(){return new Map([['[花]',{}]])}
         export const referencedEmotes=events=>new Set(events.flatMap(event=>textTokens(event.text).filter(text=>text.startsWith('['))));
         export const textTokens = text => String(text).split(/(\\[[^[\\]]+\\])/u).filter(Boolean);

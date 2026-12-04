@@ -3,11 +3,19 @@ import {cleanUp, storageStep} from '../shared/errors.js';
 
 // Each attempt owns a fresh transaction. A failed smart splice can abort and
 // restart with full encoding without retaining bytes or committing a partial file.
-export async function createMediaOutput({fileHandle, signal, metrics, storageTarget = 'destination'} = {}) {
+export async function createMediaOutput({
+  fileHandle,
+  signal,
+  metrics,
+  storageTarget = 'destination',
+  fragmented = false,
+  onWrite,
+} = {}) {
   signal?.throwIfAborted();
+  const outputMetrics = storageTarget === 'destination' ? metrics : null;
   let file = null;
   if (fileHandle) {
-    const finish = metrics?.start('fileOpen');
+    const finish = outputMetrics?.start('fileOpen');
     try {
       file = await storageStep('createWritable', storageTarget, () => fileHandle.createWritable());
     } finally {
@@ -20,24 +28,25 @@ export async function createMediaOutput({fileHandle, signal, metrics, storageTar
         new WritableStream({
           async write(chunk) {
             signal?.throwIfAborted();
-            const finish = metrics?.start('fileWrite');
+            const finish = outputMetrics?.start('fileWrite');
             try {
               await storageStep('write', storageTarget, () => file.write(chunk));
-              metrics?.add('writtenBytes', chunk.data.byteLength);
+              outputMetrics?.add('writtenBytes', chunk.data.byteLength);
             } finally {
               finish?.();
             }
             bytes = Math.max(bytes, chunk.position + chunk.data.byteLength);
+            onWrite?.(bytes);
           },
         }),
-        {chunked: true, chunkSize: 1024 * 1024},
+        fragmented ? {chunked: false} : {chunked: true, chunkSize: 1024 * 1024},
       )
     : new BufferTarget();
-  const output = new Output({format: new Mp4OutputFormat({fastStart: false}), target});
+  const output = new Output({format: new Mp4OutputFormat({fastStart: fragmented ? 'fragmented' : false}), target});
   return {
     output,
     async finish() {
-      const finish = metrics?.start('outputFinalize');
+      const finish = outputMetrics?.start('outputFinalize');
       try {
         if (output.state !== 'finalized') await output.finalize();
       } finally {
@@ -45,7 +54,7 @@ export async function createMediaOutput({fileHandle, signal, metrics, storageTar
       }
       signal?.throwIfAborted();
       if (!fileHandle) return new Blob([target.buffer], {type: 'video/mp4'});
-      const finishClose = metrics?.start('fileClose');
+      const finishClose = outputMetrics?.start('fileClose');
       try {
         await storageStep('close', storageTarget, () => file.close());
       } finally {

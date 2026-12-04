@@ -15,7 +15,7 @@ import {
 import {encodeVideoRange} from '../../../src/media/encoding.js';
 import {deferred} from '../../../src/shared/deferred.js';
 import {createExportMetrics} from '../../../src/media/export-metrics.js';
-import {createDanmakuCompositor, createDanmakuPainter} from '../../../src/danmaku/compositor.js';
+import {createDanmakuPainter, danmakuFontSize} from '../../../src/danmaku/compositor.js';
 import {
   createDanmakuCompositor as reference,
   createDanmakuPainter as referencePainter,
@@ -66,6 +66,7 @@ window.checkCompositor = async ({width, height, encoded, fixed = false, streamin
             width: frames[0].width,
             height: frames[0].height,
             prefetch() {},
+            async prepare() {},
             needsPreparation: () => false,
             close() {},
           },
@@ -97,7 +98,7 @@ window.checkCompositor = async ({width, height, encoded, fixed = false, streamin
   };
   const after = streaming
     ? await createStreamingCompositor({room: 1}, {...options, reader})
-    : await createDanmakuCompositor({room: 1}, options);
+    : createDanmakuPainter(window.compositorEvents, window.compositorAssets(danmakuFontSize(height)), options);
   let compared = 0,
     calls = 0,
     referenceCalls = 0,

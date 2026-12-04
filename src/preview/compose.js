@@ -1,7 +1,7 @@
 import {signal} from '@preact/signals';
 import {createClipUpload, createUploadTransport, pickLine} from './upload.js';
 import {createSubmissionJob} from './submission.js';
-import {liveValue, sameLive, submissionSchedule} from './templates.js';
+import {liveValue, submissionSchedule} from './templates.js';
 import {createTemplateForm} from './template-form.js';
 import {createCover, isDark, readImage} from './cover.js';
 import {createTemporaryMedia, ensureTemporarySpace} from '../media/temporary-media.js';
@@ -29,7 +29,7 @@ export function liveCollections(submissions, record, mid, live = '', user = '') 
         item.created_at >= record.start &&
         item.title.includes('』') &&
         item.details?.origin?.template_name &&
-        (live && item.details.origin.live ? sameLive(item.details.origin.live, live) : item.created_at <= end),
+        (live && item.details.origin.live ? item.details.origin.live === live : item.created_at <= end),
     )
     .sort((a, b) => b.created_at - a.created_at)
     .map(item => ({

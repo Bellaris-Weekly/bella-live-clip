@@ -17,7 +17,7 @@ class Frozen extends Component {
     return children;
   }
 }
-const Monitor = () => (
+const Monitor = ({actions}) => (
   <Frozen>
     <div id="playerWrap">
       <video id="fullVideo" tabIndex={0} playsInline preload="metadata" />
@@ -28,7 +28,14 @@ const Monitor = () => (
       <button type="button" id="exitVideoFullscreen">
         退出全屏
       </button>
-      <button type="button" id="previewScreenshot" aria-label="截图" title="截图">
+      <button
+        type="button"
+        id="previewScreenshot"
+        aria-label="截图"
+        title="截图"
+        onClick={actions.screenshot}
+        onDblClick={event => event.stopPropagation()}
+      >
         <Icon name="camera" />
       </button>
     </div>
@@ -291,7 +298,7 @@ export function Editor({store, actions}) {
       <div class={`editor${extras ? ' has-side' : ''}`} hidden={composing}>
         <div class="editor-main">
           <div class="stage">
-            <Monitor />
+            <Monitor actions={actions} />
             <Transport {...props} />
             <Segments {...props} />
             <TimelineCard {...props} />

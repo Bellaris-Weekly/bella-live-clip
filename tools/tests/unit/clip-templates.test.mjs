@@ -135,7 +135,7 @@ test('studio template normalization and request mapping retain editable archive 
     up_close_danmu: true,
     is_360: false,
     staff: [{mid: '7', title: '剪辑'}],
-    desc_v2: [{type: 2, raw_text: '{clipper}', biz_id: 7}],
+    desc_v2: [{type_id: 2, raw_text: '{clipper}', biz_id: 7}],
     scheduleAt: '2030-01-01T12:00:00',
     isOnlySelf: 1,
     targetSeason: '2:3',

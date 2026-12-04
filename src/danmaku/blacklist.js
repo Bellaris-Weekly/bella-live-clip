@@ -9,7 +9,7 @@ export const DEFAULT_BLOCKED_KEYWORDS = Object.freeze([
 export const REMOTE_BLACKLIST_URL = publicUrl('danmaku-blacklist.json', 'daily-danmaku/');
 const REMOTE_BLACKLIST_LIMIT = 1024 * 1024;
 const REMOTE_BLACKLIST_TIMEOUT = 5000;
-const BLACKLIST_KEYS = new Set(['keywords', 'uids', 'include_defaults', 'includeDefaults']);
+const BLACKLIST_KEYS = new Set(['keywords', 'uids', 'includeDefaults']);
 
 function normalizeKeyword(value) {
   if (typeof value !== 'string' || !value.trim()) throw new Error('弹幕黑名单关键词必须是非空字符串。');
@@ -34,11 +34,9 @@ function normalizeSequence(value, label) {
 function parseBlacklistObject(raw, label = 'danmaku_blacklist') {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error(`${label} 必须是 JSON 对象。`);
   for (const key of Object.keys(raw)) if (!BLACKLIST_KEYS.has(key)) throw new Error(`${label} 包含未知字段：${key}`);
-  if ('include_defaults' in raw && 'includeDefaults' in raw && raw.include_defaults !== raw.includeDefaults)
-    throw new Error(`${label} 的默认规则开关冲突。`);
-  const includeDefaults = raw.includeDefaults ?? raw.include_defaults;
+  const {includeDefaults} = raw;
   if (includeDefaults !== undefined && typeof includeDefaults !== 'boolean')
-    throw new Error(`${label}.include_defaults 必须是布尔值。`);
+    throw new Error(`${label}.includeDefaults 必须是布尔值。`);
   const keywords = normalizeSequence(raw.keywords ?? [], 'keywords').map(normalizeKeyword);
   const uids = normalizeSequence(raw.uids ?? [], 'uids').map(normalizeUid);
   return {keywords, uids, includeDefaults};
@@ -74,7 +72,6 @@ export class DanmakuBlacklist {
 }
 
 export const DEFAULT_DANMAKU_BLACKLIST = new DanmakuBlacklist({keywords: DEFAULT_BLOCKED_KEYWORDS});
-export const EMPTY_DANMAKU_BLACKLIST = new DanmakuBlacklist();
 
 export function coerceDanmakuBlacklist(value) {
   if (value == null) return DEFAULT_DANMAKU_BLACKLIST;

@@ -151,7 +151,7 @@ export function startLogViewer() {
           ['浏览器', context.browser ?? '—'],
         ]
       : [
-          ['任务编号', operation.id ?? '旧版记录，无任务编号'],
+          ['任务编号', operation.id ?? '单次事件'],
           ['事件', log.event],
           ['版本 / 来源', `${log.version} / ${log.source}`],
           ['方式', modes[context.mode] ?? context.mode ?? '—'],

@@ -14,7 +14,7 @@ export function thumbnailSamples(record, streams, view, count = 6) {
 // A separate, muted decoder keeps thumbnail seeks away from the user's player.
 export async function readThumbnail(request, sample, signal) {
   if (sample.stream.kind === 'submission') {
-    const {readSubmissionThumbnail} = await import('./submission-thumbnail.js');
+    const {readSubmissionThumbnail} = await import('./fragment-still.js');
     return readSubmissionThumbnail(request, sample.stream, sample.local, signal);
   }
   const Hls = await loadHls();

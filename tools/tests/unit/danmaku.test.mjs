@@ -5,7 +5,7 @@ import {commentTime, sourceClock} from '../../../src/danmaku/clock.js';
 import {partOrigin, firstVideoDecodeTime} from '../../../src/media/replay-clock.js';
 import {
   readDanmaku,
-  loadComments,
+  createCommentReader,
   archiveParts,
   boundedFetch,
   publicUrl,
@@ -93,7 +93,9 @@ test('live snapshot is fetched atomically, never with ranges or credentials', as
         : fixture,
     );
   };
-  const rows = await loadComments({room: 1, key: 'x'}, {origin: 0, start: 90, end: 110, fetcher});
+  const reader = createCommentReader({room: 1, key: 'x'}, {fetcher, waitForCoverage: false});
+  const rows = await reader.read({origin: 0, start: 90, end: 110});
+  await reader.close();
   assert.equal(rows.length, 2);
   assert.equal(requests.length, 2);
   assert.ok(requests.every(request => request.options.credentials === 'omit' && !request.options.headers));
@@ -216,7 +218,9 @@ test('sealed archives read comment sections and exclude gift/audience payloads',
       },
     });
   };
-  const result = await loadComments({room: 1, key: 'x'}, {origin: 0, start: 90, end: 110, fetcher});
+  const reader = createCommentReader({room: 1, key: 'x'}, {fetcher, waitForCoverage: false});
+  const result = await reader.read({origin: 0, start: 90, end: 110});
+  await reader.close();
   assert.equal(result.length, 2);
   const excluded = [metadata.row_groups[1], metadata.row_groups[3]].flatMap(group =>
     group.columns.map(column => {
@@ -282,7 +286,9 @@ test('prefetched archive snapshot is reused when the exact media interval become
   const prepared = prepareComments(record, {fetcher});
   await prepared;
   assert.equal(requests.length, 2);
-  const rows = await loadComments(record, {origin: 0, start: 90, end: 110, fetcher, prepared});
+  const reader = createCommentReader(record, {fetcher, prepared, waitForCoverage: false});
+  const rows = await reader.read({origin: 0, start: 90, end: 110});
+  await reader.close();
   assert.equal(rows.length, 2);
   assert.equal(requests.length, 2);
 });

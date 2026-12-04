@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
-import {readDanmaku, loadComments} from '../../../src/danmaku/archive.js';
+import {readDanmaku, createCommentReader} from '../../../src/danmaku/archive.js';
 import {DanmakuLayout, visibleComment} from '../../../src/danmaku/layout.js';
 import {
   scText,
@@ -209,7 +209,9 @@ test('collector SC fields and receipt order reach the browser without merging eq
           })
         : file,
     );
-  const events = await loadComments({room: 1, key: 'sc'}, {origin: 0, start: 90, end: 130, fetcher});
+  const reader = createCommentReader({room: 1, key: 'sc'}, {fetcher, waitForCoverage: false});
+  const events = await reader.read({origin: 0, start: 90, end: 130});
+  await reader.close();
   assert.deepEqual(
     events.map(event => event.event_id),
     ['test:1', 'test:2', 'test:3', 'test:4'],

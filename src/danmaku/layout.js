@@ -17,14 +17,16 @@ export const visibleFilter = blacklist => {
 };
 
 export class DanmakuLayout {
-  constructor(events, {width, height, measure, start, blacklist}) {
+  constructor(events, {width, height, measure, start, blacklist, filtered = false}) {
     this.width = width;
     this.height = height;
     this.scale = height / 1080;
     this.measure = measure;
     this.blacklist = coerceDanmakuBlacklist(blacklist);
     this.isVisible = visibleFilter(this.blacklist);
-    this.events = events.filter(this.isVisible).sort((a, b) => a.time - b.time || a.order - b.order);
+    this.events = (filtered ? [...events] : events.filter(this.isVisible)).sort(
+      (a, b) => a.time - b.time || a.order - b.order,
+    );
     this.cursor = 0;
     this.tick = Math.floor(start * TICKS);
     this.active = [];
@@ -33,10 +35,10 @@ export class DanmakuLayout {
     this.droppedSuperChats = 0;
   }
 
-  append(events) {
+  append(events, {filtered = false} = {}) {
     this.events = this.events
       .slice(this.cursor)
-      .concat(events.filter(this.isVisible))
+      .concat(filtered ? events : events.filter(this.isVisible))
       .sort((a, b) => a.time - b.time || a.order - b.order);
     this.cursor = 0;
   }

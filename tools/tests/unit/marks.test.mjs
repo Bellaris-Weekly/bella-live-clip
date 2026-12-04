@@ -123,7 +123,7 @@ test('pending marks stay with their stable account across logout, rename and tok
   identity = {sub: 'a', name: 'renamed', token: 'a2'};
   await queue.flush(true);
   assert.deepEqual(sent, [{path: '/marks/a-mark', user: 'a'}]);
-  assert.ok(values.get('studio.pending.legacy'), 'unattributed old entries are preserved, never reassigned');
+  assert.equal(values.get('studio.pending.legacy'), null, 'unattributed old entries are cleaned up, never reassigned');
 });
 
 test('an account switch during upload hides its result and stops sending that accounts remaining queue', async t => {

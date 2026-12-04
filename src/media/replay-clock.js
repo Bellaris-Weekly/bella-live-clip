@@ -10,18 +10,18 @@ export async function readPartClock(request, group, signal) {
   return (await import('./replay-probe.js')).readPartClock(request, group, signal);
 }
 
-function* boxes(view, start, end) {
+export function* boxes(view, start, end, {allowTruncated = false} = {}) {
   for (let offset = start; offset + 8 <= end;) {
     let size = view.getUint32(offset);
     let header = 8;
-    if (size === 1 && offset + 16 <= end) {
+    if (size === 1) {
+      if (offset + 16 > end) return;
       size = Number(view.getBigUint64(offset + 8));
       header = 16;
-    }
-    if (size === 0) size = end - offset;
-    if (size < header || offset + size > end) return;
+    } else if (size === 0) size = end - offset;
+    if (size < header || !Number.isSafeInteger(size) || (!allowTruncated && offset + size > end)) return;
     const type = String.fromCharCode(...new Uint8Array(view.buffer, view.byteOffset + offset + 4, 4));
-    yield {type, start: offset + header, end: offset + size};
+    yield {type, offset, start: offset + header, end: offset + size, size};
     offset += size;
   }
 }

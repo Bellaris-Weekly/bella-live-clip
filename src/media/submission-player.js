@@ -1,9 +1,11 @@
 import {clamp} from '../shared/math.js';
+import {bindSurfaceControls, playMedia} from './playback.js';
 
 // One playback clock and one audio source: the page video owns playback. The
 // canvas only displays decoded frames; it never opens a second media stream.
 export function createSubmissionPlayer({
   canvas,
+  fullscreenTarget = canvas,
   loading,
   getVideo,
   isCurrent,
@@ -34,10 +36,7 @@ export function createSubmissionPlayer({
     frameId = null;
   };
   const play = () => {
-    if (source)
-      void source.play().catch(error => {
-        if (error.name !== 'AbortError') status(error.message, true);
-      });
+    if (source) void playMedia(source, status);
   };
   function draw() {
     if (!source || !visible || scrubbing) return;
@@ -202,22 +201,12 @@ export function createSubmissionPlayer({
       else source.pause();
     }
   };
-  const click = event => {
-    if (event.detail === 1) toggle();
-  };
-  const key = event => {
-    if (event.key === ' ' || event.key === 'Enter') {
-      event.preventDefault();
-      event.stopPropagation();
-      toggle();
-    }
-  };
-  const fullscreen = () => {
-    void canvas.requestFullscreen().catch(error => status(error.message, true));
-  };
-  canvas.addEventListener('click', click);
-  canvas.addEventListener('keydown', key);
-  canvas.addEventListener('dblclick', fullscreen);
+  const unbindSurface = bindSurfaceControls(canvas, {
+    onToggle: toggle,
+    onError: status,
+    fullscreenTarget,
+    keyboard: true,
+  });
   function clear() {
     detach();
     preview?.dispose();
@@ -243,6 +232,7 @@ export function createSubmissionPlayer({
     },
     refresh,
     seek,
+    scrub: seek,
     position: () => previewTime ?? source?.currentTime ?? 0,
     isPaused: () => !source || source.paused || source.ended,
     pause() {
@@ -291,9 +281,7 @@ export function createSubmissionPlayer({
     clear,
     destroy() {
       clear();
-      canvas.removeEventListener('click', click);
-      canvas.removeEventListener('keydown', key);
-      canvas.removeEventListener('dblclick', fullscreen);
+      unbindSurface();
     },
   };
 }

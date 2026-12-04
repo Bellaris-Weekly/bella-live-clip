@@ -3,17 +3,16 @@ import {
   MP4,
   MPEG_TS,
   BufferSource,
-  Output,
-  StreamTarget,
-  Mp4OutputFormat,
   EncodedPacketSink,
   EncodedVideoPacketSource,
   EncodedAudioPacketSource,
 } from 'mediabunny';
 import {createRecordingDownload, RECORDING_DOWNLOAD_CONCURRENCY} from './recording-download.js';
 import {RecordingTimeline, recordingTime} from './recording-timeline.js';
+import {createMediaOutput} from './file-output.js';
+import {mediaStorageError} from './temporary-media.js';
 import {RequestError} from '../services/retry-request.js';
-import {cleanUp, storageStep} from '../shared/errors.js';
+import {cleanUp} from '../shared/errors.js';
 
 // `keepPartial` saves the playable prefix when a fragment cannot be read, the
 // same way a stop does. `missingRetries` waits for fragments that a recording
@@ -27,10 +26,12 @@ export async function saveRecording(
     stopSignal,
     onProgress = () => {},
     onSegment = () => {},
+    onRead = () => {},
     concurrency = RECORDING_DOWNLOAD_CONCURRENCY,
     fragmented = false,
     downloadLimit,
     metrics,
+    prefetched,
     storageTarget = 'destination',
     keepPartial = false,
     missingRetries = 0,
@@ -38,9 +39,8 @@ export async function saveRecording(
 ) {
   let failure,
     interruption,
-    file,
+    session,
     input,
-    output,
     bytes = 0,
     written = 0,
     processed = 0,
@@ -78,11 +78,13 @@ export async function saveRecording(
     concurrency,
     limit: downloadLimit,
     metrics,
+    prefetched,
     missingRetries,
-    onRead: size => {
+    onRead: (size, key) => {
       bytes += size;
       metrics?.add('downloadedBytes', size);
       samples.push({at: performance.now(), bytes});
+      onRead(size, key);
       report();
     },
     onRetry: state => {
@@ -99,35 +101,21 @@ export async function saveRecording(
   try {
     signal?.throwIfAborted();
     if (stopSignal?.aborted) return {stopped: true, saved: false, bytes: 0, duration: 0};
-    const finishOpen = metrics?.start('fileOpen');
-    try {
-      file = await storageStep('createWritable', storageTarget, () => fileHandle.createWritable());
-    } finally {
-      finishOpen?.();
-    }
-    // A graceful stop cancels requests, not the disk transaction. Index writes
-    // must remain possible after the network signal has been aborted.
-    const writable = new WritableStream({
-      async write(chunk) {
-        signal?.throwIfAborted();
-        const finish = metrics?.start('fileWrite');
-        try {
-          await storageStep('write', storageTarget, () => file.write(chunk));
-          metrics?.add('writtenBytes', chunk.data.byteLength);
-        } finally {
-          finish?.();
-        }
-        written = Math.max(written, chunk.position + chunk.data.byteLength);
-        report();
-      },
-    });
     // Final recordings use regular MP4 for playback compatibility. The internal
     // selection pipe uses fMP4 so its metadata is available before EOF; the
     // consumer still writes a regular MP4 with composition times and edit lists.
-    output = new Output({
-      format: new Mp4OutputFormat({fastStart: fragmented ? 'fragmented' : false}),
-      target: new StreamTarget(writable, fragmented ? {chunked: false} : {chunked: true, chunkSize: 1024 * 1024}),
+    session = await createMediaOutput({
+      fileHandle,
+      signal,
+      metrics,
+      storageTarget,
+      fragmented,
+      onWrite: total => {
+        written = total;
+        report();
+      },
     });
+    const {output} = session;
     try {
       for await (const item of download.segments()) {
         const discontinuity = item.groupIndex !== groupIndex;
@@ -244,20 +232,8 @@ export async function saveRecording(
     phase = 'finalizing';
     report();
     for (const track of tracks.values()) track.source.close();
-    const finishMux = metrics?.start('outputFinalize');
-    try {
-      await output.finalize();
-    } finally {
-      finishMux?.();
-    }
-    signal?.throwIfAborted();
-    const finishClose = metrics?.start('fileClose');
-    try {
-      await storageStep('close', storageTarget, () => file.close());
-    } finally {
-      finishClose?.();
-    }
-    file = null;
+    const savedOutput = await session.finish();
+    written = savedOutput.bytes ?? written;
     phase = 'saved';
     report(true);
     return {
@@ -268,7 +244,7 @@ export async function saveRecording(
       ...(interruption ? {interrupted: interruption} : {}),
     };
   } catch (error) {
-    failure = signal?.aborted ? signal.reason : error;
+    failure = signal?.aborted ? signal.reason : mediaStorageError(error);
     throw failure;
   } finally {
     signal?.removeEventListener('abort', abort);
@@ -276,11 +252,8 @@ export async function saveRecording(
     await cleanUp(
       failure,
       () => download.close(),
-      () => {
-        if (output && output.state !== 'finalized' && output.state !== 'canceled') return output.cancel();
-      },
       () => input?.dispose(),
-      () => file?.abort(),
+      () => session?.cancel(failure),
     );
   }
 }

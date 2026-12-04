@@ -161,7 +161,6 @@ export class ScheduleService {
   constructor(request) {
     this.request = request;
     this.calendars = new Map();
-    this.avatars = new Map();
   }
 
   async calendar(month, {signal, refresh}) {
@@ -173,27 +172,6 @@ export class ScheduleService {
     const events = parseCalendar(data);
     this.calendars.set(month, {events, time: Date.now()});
     return events;
-  }
-
-  async avatar(member, signal) {
-    signal?.throwIfAborted();
-    if (this.avatars.has(member.id)) return this.avatars.get(member.id);
-    try {
-      const {data} = await this.request(`https://api.live.bilibili.com/live_user/v1/Master/info?uid=${member.uid}`, {
-        auth: false,
-        signal,
-      });
-      signal?.throwIfAborted();
-      const response = JSON.parse(data);
-      const face = response.code === 0 ? response.data?.info?.face : null;
-      if (typeof face !== 'string' || !/^https?:\/\//.test(face)) return null;
-      this.avatars.set(member.id, face);
-      return face;
-    } catch (error) {
-      signal?.throwIfAborted();
-      if (error.name === 'AbortError') throw error;
-      return null;
-    }
   }
 
   async enrich(records, {signal, refresh = false} = {}) {
@@ -215,19 +193,6 @@ export class ScheduleService {
     );
     signal?.throwIfAborted();
     const sessions = matchSessions(records, calendars);
-    const participants = [
-      ...new Map(
-        [...sessions.values()]
-          .map(session => session.event)
-          .filter(Boolean)
-          .flatMap(event => event.participants)
-          .map(member => [member.id, member]),
-      ).values(),
-    ];
-    const avatars = new Map(
-      await Promise.all(participants.map(async member => [member.id, await this.avatar(member, signal)])),
-    );
-    signal?.throwIfAborted();
     return {
       failed,
       records: records.map(record => {
@@ -242,7 +207,7 @@ export class ScheduleService {
                   id: member.id,
                   name: member.name,
                   color: member.color,
-                  avatar: avatars.get(member.id),
+                  avatar: member.face,
                 })),
               }
             : null,

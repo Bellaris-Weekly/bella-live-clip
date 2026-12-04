@@ -1,4 +1,5 @@
 import {clamp} from '../shared/math.js';
+import {playMedia} from './playback.js';
 import {playlistDurations} from './playlist.js';
 
 // Named here so the player can be created before hls.js has loaded.
@@ -282,10 +283,7 @@ export function createPlayer({
     }
     const playing = !video.paused;
     attach(index, (Number.isFinite(target) ? target : video.currentTime) + BOUNDARY_GAP);
-    if (playing)
-      void video.play().catch(error => {
-        if (error.name !== 'AbortError') status(error.message, true);
-      });
+    if (playing) void playMedia(video, status);
   }
   const requestedEnd = () => (record.live ? Math.floor(Date.now() / 1000) : record.end) - record.start;
   function fail(data) {

@@ -1,7 +1,41 @@
 import {measureMediaRequest} from '../shared/media-metrics.js';
 import {requestWithRetry} from '../services/retry-request.js';
+import {segmentKey} from './playlist.js';
 
 export const RECORDING_DOWNLOAD_CONCURRENCY = 8;
+
+// Bounded boundary probe cache handed off to createRecordingDownload so probed
+// fragments are neither re-downloaded nor double-counted in request metrics.
+export function createSegmentProbe(
+  api,
+  {signal, missingRetries = 0, metrics, pinnedKey, maxEntries = 3, onRead = () => {}, onRetry = () => {}} = {},
+) {
+  const mediaApi = {request: measureMediaRequest(api, metrics)};
+  const cache = new Map();
+  return {
+    cache,
+    async read(segment) {
+      const key = segmentKey(segment);
+      if (cache.has(key)) return cache.get(key);
+      const response = await requestWithRetry(
+        mediaApi,
+        segment.url,
+        {type: 'arraybuffer', range: segment.range, signal},
+        {missingRetries, onRetry},
+      );
+      signal?.throwIfAborted();
+      const data = new Uint8Array(response.data);
+      metrics?.add('downloadedBytes', data.byteLength);
+      onRead(data.byteLength, key);
+      cache.set(key, data);
+      for (const old of cache.keys()) {
+        if (cache.size <= maxEntries) break;
+        if (old !== pinnedKey) cache.delete(old);
+      }
+      return data;
+    },
+  };
+}
 
 // A bounded ordered window: downloads overlap, consumption keeps playlist order.
 // Unknown response sizes can exceed the byte budget only by the active window.
@@ -15,6 +49,7 @@ export function createRecordingDownload(
     onRead = () => {},
     onRetry = () => {},
     metrics,
+    prefetched,
     limit = () => Infinity,
     missingRetries = 0,
   } = {},
@@ -43,6 +78,12 @@ export function createRecordingDownload(
     onRetry({count: reconnects.size, attempt: Math.max(0, ...[...reconnects.values()].map(value => value.attempt))});
   }
   async function read(segment) {
+    const key = segmentKey(segment);
+    if (prefetched?.has(key)) {
+      const cached = prefetched.get(key);
+      prefetched.delete(key);
+      return cached;
+    }
     const response = await requestWithRetry(
       mediaApi,
       segment.url,
@@ -51,7 +92,7 @@ export function createRecordingDownload(
     );
     controller.signal.throwIfAborted();
     const data = new Uint8Array(response.data);
-    onRead(data.byteLength);
+    onRead(data.byteLength, key);
     return data;
   }
   function pump() {

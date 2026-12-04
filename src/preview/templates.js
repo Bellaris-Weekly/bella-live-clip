@@ -71,7 +71,7 @@ export function draftFromTemplate(payload) {
     draft.desc_v2 = fields.desc_v2.map(value => {
       const row = object(value);
       return {
-        type_id: positiveId(row.type_id ?? row.type) === 2 ? 2 : 1,
+        type_id: positiveId(row.type_id) === 2 ? 2 : 1,
         raw_text: text(row.raw_text),
         biz_id: typeof row.biz_id === 'number' && positiveId(row.biz_id) ? String(row.biz_id) : text(row.biz_id),
       };
@@ -95,14 +95,6 @@ const liveDate = seconds => {
   const date = new Date((seconds + 8 * 3600) * 1000);
   return `${date.getUTCFullYear()}.${date.getUTCMonth() + 1}.${date.getUTCDate()}`;
 };
-// One live's {live} text, compared without the schedule kind prefix that early versions kept in it.
-export function sameLive(a, b) {
-  const key = text => {
-    const [date, ...title] = (text || '').split('  ');
-    return `${date}  ${scheduleTitle(title.join('  '))}`.trim();
-  };
-  return Boolean(a && b) && key(a) === key(b);
-}
 export function liveValue(event) {
   return event ? `${liveDate(event.start)}  ${scheduleTitle(event.title)}` : '';
 }

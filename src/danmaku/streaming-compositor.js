@@ -1,6 +1,6 @@
 import {mapConcurrent} from '../shared/concurrent.js';
 import {createDanmakuPainter, danmakuFontSize} from './compositor.js';
-import {loadEmoteCatalog, loadEmotes, referencedEmotes} from './emotes.js';
+import {createEmoteAssets, loadEmoteCatalog, referencedEmotes} from './emotes.js';
 import {visibleFilter} from './layout.js';
 import {coerceDanmakuBlacklist} from './blacklist.js';
 import {avatarSize, commentPreroll} from './super-chat.js';
@@ -103,7 +103,7 @@ export async function createStreamingCompositor(
         if (events === null) return;
         signal?.throwIfAborted();
         return supply(
-          events.filter(event => event.time < endTime()),
+          events.filter(event => event.time < endTime() && isVisible(event)),
           true,
         );
       })
@@ -135,9 +135,8 @@ export async function createStreamingCompositor(
     const pending = [...names].map(name => assets.get(name)).filter(Boolean);
     prefetching = prefetching.then(() => mapConcurrent(pending, 3, asset => asset.prefetch(), signal)).catch(() => {});
   }
-  async function supplyWindow(events, speculative) {
+  async function supplyWindow(visible, speculative) {
     signal?.throwIfAborted();
-    const visible = events.filter(isVisible);
     const retained = painter
       ? [...painter.layout.active, ...painter.layout.waiting, ...painter.layout.events.slice(painter.layout.cursor)]
       : [];
@@ -159,21 +158,14 @@ export async function createStreamingCompositor(
       const added = missing.filter(name => selected.has(name)).length;
       evictUntil(() => assets.size + added <= 128);
       if (assets.size + added > 128) throw new Error('弹幕窗口表情种类超过缓存上限。');
-      const loaded = await loadEmotes(
-        missing.map(text => ({text})),
-        record.room,
-        danmakuFontSize(height),
-        {
-          signal,
-          fetcher,
-          selected,
-          lazy: true,
-          budget,
-          metrics,
-          readEmote: emoteCache?.read,
-          discardEmote: emoteCache?.discard,
-        },
-      );
+      const loaded = createEmoteAssets(missing, selected, danmakuFontSize(height), {
+        signal,
+        fetcher,
+        budget,
+        metrics,
+        readEmote: emoteCache?.read,
+        discardEmote: emoteCache?.discard,
+      });
       for (const [name, asset] of loaded.assets) assets.set(name, asset);
       loaded.assets.clear(); // Ownership moves into this windowed store.
     }
@@ -198,10 +190,10 @@ export async function createStreamingCompositor(
         loaded = null;
       }
       if (loaded === null) loaded = await read(pending.from, to);
-      const events = loaded.filter(event => event.time < to);
+      const events = loaded.filter(event => event.time < to && isVisible(event));
       await supply(events);
       for (const event of events) event.order = order++;
-      painter.layout.append(events);
+      painter.layout.append(events, {filtered: true});
       until = to;
       prefetch();
     }
@@ -263,13 +255,13 @@ export async function createStreamingCompositor(
       finishInitial?.();
     }
     until = Math.min(until, endTime());
-    const initial = loaded.filter(event => event.time < until);
+    const initial = loaded.filter(event => event.time < until && isVisible(event));
     await supply(initial);
     for (const event of initial) event.order = order++;
     painter = createDanmakuPainter(
       initial,
       {assets, avatars, close: closeAssets},
-      {start, sourceTime, width, height, signal, metrics, blacklist: policy},
+      {start, sourceTime, width, height, signal, metrics, blacklist: policy, filtered: true},
     );
     prefetch();
     return {

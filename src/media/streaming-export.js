@@ -43,6 +43,8 @@ export async function exportStreamingDanmaku(
     selectionEnd,
     onProgress = () => {},
     onDownload = () => {},
+    onRead = () => {},
+    prefetched,
     metrics,
   },
 ) {
@@ -89,7 +91,6 @@ export async function exportStreamingDanmaku(
   const firstIndex = expanded.segments.indexOf(plan.segments[0]);
   const lastIndex = expanded.segments.indexOf(plan.segments.at(-1));
   let downloadLimit = lastIndex + 1;
-  metrics?.gauge('downloadConcurrency', DANMAKU_DOWNLOAD_CONCURRENCY);
   try {
     producer = saveRecording(api, [expanded], media.handle, {
       signal: producerController.signal,
@@ -98,6 +99,9 @@ export async function exportStreamingDanmaku(
       missingRetries: record.live ? LIVE_MISSING_RETRIES : 0,
       concurrency: DANMAKU_DOWNLOAD_CONCURRENCY,
       downloadLimit: () => downloadLimit,
+      metrics,
+      prefetched,
+      onRead,
       onSegment(entry, tracks) {
         onSegment(entry);
         entries.push(entry);

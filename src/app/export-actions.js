@@ -1,5 +1,5 @@
 import {createExportMetrics} from '../media/export-metrics.js';
-import {createTemporaryMedia, ensureTemporarySpace, mediaStorageError} from '../media/temporary-media.js';
+import {createTemporaryMedia, ensureTemporarySpace} from '../media/temporary-media.js';
 import {LIVE_MISSING_RETRIES} from '../services/retry-request.js';
 import {estimateSelectionBytes} from '../media/recording-estimate.js';
 import {fileName} from '../media/file-name.js';
@@ -243,8 +243,6 @@ export function createExportActions({
                   status(`${state} · ${formatBytes(progress.speed)}/秒 · 已写入 ${formatBytes(progress.written)}`);
                 }
               },
-            }).catch(error => {
-              throw signal.aborted ? error : mediaStorageError(error);
             });
             if (!result.saved) {
               metrics.close();

@@ -918,8 +918,8 @@ test('弹幕预览跟随模式与面板开关，拖动隐藏，整场和离开�
   assert.equal(danmakuPreview.enabled, false);
 });
 
-test('旧弹幕开关迁移为弹幕模式，投稿与直播分别记住选择', async () => {
-  const settings = {'danmaku.enabled': true, 'exportMode.live': 'precise'};
+test('直播与投稿分别记住导出方式选择，互不覆盖', async () => {
+  const settings = {'exportMode.live': 'danmaku'};
   const outputs = [];
   const options = {
     url: 'https://live.bilibili.com/123',
@@ -933,7 +933,6 @@ test('旧弹幕开关迁移为弹幕模式，投稿与直播分别记住选择',
   const f = start(options);
   await f.app.open();
   assert.equal(f.scenario.store.exportMode.value, 'danmaku');
-  assert.equal(settings['danmaku.enabled'], false);
   assert.equal(settings['exportMode.live'], 'danmaku');
   f.navigate('https://www.bilibili.com/video/BV1234567890');
   await f.app.open();

@@ -1,6 +1,6 @@
 // The wire schema deliberately accepts numeric aggregates only, never resource
 // URLs, comment text, filenames, headers, encoded data or arbitrary objects.
-const stages = new Set([
+export const METRIC_STAGES = new Set([
   'pickerWait',
   'originProbe',
   'planExtend',
@@ -9,6 +9,7 @@ const stages = new Set([
   'emoteFetch',
   'emoteDecode',
   'emoteStall',
+  'avatarFetch',
   'archiveSetup',
   'archiveOpen',
   'archiveRead',
@@ -39,11 +40,12 @@ const stages = new Set([
   'fileClose',
   'outputFinalize',
 ]);
-const counters = new Set([
+export const METRIC_COUNTERS = new Set([
   'mediaRequestBytes',
   'emotePrefetches',
   'emotePrefetchHits',
   'emoteFailures',
+  'avatarFailures',
   'longTaskMs',
   'longTasks',
   'videoFrames',
@@ -61,7 +63,7 @@ const counters = new Set([
   'spriteRasters',
   'spriteHits',
 ]);
-const gauges = new Set([
+export const METRIC_GAUGES = new Set([
   'archiveLagMs',
   'streamClock',
   'originEstimateErrorMs',
@@ -72,6 +74,7 @@ const gauges = new Set([
   'emoteCompressedBytes',
   'activeComments',
   'waitingComments',
+  'droppedSuperChats',
   'spriteBytes',
 ]);
 const finite = value =>
@@ -98,10 +101,10 @@ export function performanceLog(value) {
   return {
     ...numbers(value, ['elapsedMs', 'firstPacketMs', 'firstFrameMs']),
     encoder,
-    stages: table(value.stages, stages, ['count', 'totalMs', 'maxMs']),
-    latency: table(value.latency, stages, ['p50UpperMs', 'p95UpperMs']),
-    active: table(value.active, stages, ['count', 'oldestMs']),
-    counters: numbers(value.counters, [...counters]),
-    gauges: table(value.gauges, gauges, ['current', 'peak']),
+    stages: table(value.stages, METRIC_STAGES, ['count', 'totalMs', 'maxMs']),
+    latency: table(value.latency, METRIC_STAGES, ['p50UpperMs', 'p95UpperMs']),
+    active: table(value.active, METRIC_STAGES, ['count', 'oldestMs']),
+    counters: numbers(value.counters, [...METRIC_COUNTERS]),
+    gauges: table(value.gauges, METRIC_GAUGES, ['current', 'peak']),
   };
 }

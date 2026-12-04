@@ -1,6 +1,22 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {loadEmotes} from '../../../src/danmaku/emotes.js';
+import {createEmoteAssets, loadEmoteCatalog, referencedEmotes} from '../../../src/danmaku/emotes.js';
+import {mapConcurrent} from '../../../src/shared/concurrent.js';
+
+async function loadEmotes(events, room, fontSize, {lazy = false, selected, ...options} = {}) {
+  const names = referencedEmotes(events);
+  if (!names.size) return {assets: new Map(), close() {}};
+  const catalog = selected ?? (await loadEmoteCatalog(room, options));
+  const resources = createEmoteAssets(names, catalog, fontSize, options);
+  if (lazy) return resources;
+  try {
+    await mapConcurrent([...resources.assets.values()], 3, asset => asset.prepare(Infinity));
+    return resources;
+  } catch (error) {
+    resources.close();
+    throw error;
+  }
+}
 
 function codecs(t, fail = false) {
   const decoders = [],

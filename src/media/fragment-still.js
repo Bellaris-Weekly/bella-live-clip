@@ -1,5 +1,7 @@
 import {BufferSource, EncodedPacketSink, Input, MP4, VideoSampleSink} from 'mediabunny';
 import {drawFitted} from '../shared/fit.js';
+import {boxes} from './replay-clock.js';
+import {openSubmissionMedia} from './remote-mp4.js';
 
 // One request is worth more than a few kilobytes: latency dominates a still.
 // Observed keyframes stay under this, so the opening usually arrives in one read.
@@ -7,32 +9,23 @@ const OPENING_BYTES = 480 * 1024,
   WIDTH = 320,
   HEIGHT = 180;
 
-function* boxes(view, start, end) {
-  for (let offset = start; offset + 8 <= end;) {
-    let size = view.getUint32(offset);
-    if (size === 1 && offset + 16 <= end) size = Number(view.getBigUint64(offset + 8));
-    if (size < 8) return;
-    const type = String.fromCharCode(...new Uint8Array(view.buffer, view.byteOffset + offset + 4, 4));
-    yield {type, offset, size};
-    offset += size;
-  }
-}
-
 // Where the first sample of every track has ended, from a moof's run tables.
 function firstSamplesEnd(view, moof) {
   let end = 0;
-  for (const traf of boxes(view, moof.offset + 8, moof.offset + moof.size)) {
+  for (const traf of boxes(view, moof.start, moof.end)) {
     if (traf.type !== 'traf') continue;
-    const children = [...boxes(view, traf.offset + 8, traf.offset + traf.size)];
+    const children = [...boxes(view, traf.start, traf.end)];
     const header = children.find(box => box.type === 'tfhd'),
       run = children.find(box => box.type === 'trun');
-    if (!header || !run || !(view.getUint32(header.offset + 8) & 0x20000)) return null;
-    const flags = view.getUint32(run.offset + 8) & 0xffffff;
+    if (!header || !run || header.end - header.start < 4 || run.end - run.start < 12) return null;
+    if (!(view.getUint32(header.start) & 0x20000)) return null;
+    const flags = view.getUint32(run.start) & 0xffffff;
     if (!(flags & 0x1) || !(flags & 0x200)) return null;
-    let cursor = run.offset + 20;
-    const dataOffset = view.getInt32(run.offset + 16);
+    let cursor = run.start + 12;
+    const dataOffset = view.getInt32(run.start + 8);
     if (flags & 0x4) cursor += 4;
     if (flags & 0x100) cursor += 4;
+    if (cursor + 4 > run.end) return null;
     end = Math.max(end, moof.offset + dataOffset + view.getUint32(cursor));
   }
   return end || null;
@@ -43,10 +36,10 @@ function firstSamplesEnd(view, moof) {
 export function openingLayout(bytes) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let pictureEnd = null;
-  for (const box of boxes(view, 0, bytes.length)) {
-    if (box.type === 'moof' && box.offset + box.size <= bytes.length) pictureEnd = firstSamplesEnd(view, box);
+  for (const box of boxes(view, 0, bytes.length, {allowTruncated: true})) {
+    if (box.type === 'moof' && box.end <= bytes.length) pictureEnd = firstSamplesEnd(view, box);
     if (box.type === 'mdat') {
-      const mediaEnd = box.offset + box.size;
+      const mediaEnd = box.end;
       return {pictureEnd: Math.min(pictureEnd ?? mediaEnd, mediaEnd), mediaEnd};
     }
   }
@@ -67,6 +60,22 @@ function join(...parts) {
     offset += part.length;
   }
   return result;
+}
+
+function renderSampleCanvas(sample, width, height, makeCanvas = () => document.createElement('canvas')) {
+  const canvas = makeCanvas();
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext('2d');
+  drawFitted(
+    context,
+    (x, y, w, h) => sample.draw(context, x, y, w, h),
+    sample.displayWidth,
+    sample.displayHeight,
+    width,
+    height,
+  );
+  return canvas;
 }
 
 // A replay fragment opens on a keyframe. That one frame, a tenth of the
@@ -100,21 +109,32 @@ export async function readFragmentStill(
     sample = await new VideoSampleSink(track).getSample(packet.timestamp);
     signal.throwIfAborted();
     if (!sample) throw new Error('分片没有可解码的画面。');
-    const canvas = makeCanvas();
-    canvas.width = WIDTH;
-    canvas.height = HEIGHT;
-    const context = canvas.getContext('2d');
-    drawFitted(
-      context,
-      (x, y, width, height) => sample.draw(context, x, y, width, height),
-      sample.displayWidth,
-      sample.displayHeight,
-      WIDTH,
-      HEIGHT,
-    );
-    return canvas;
+    return renderSampleCanvas(sample, WIDTH, HEIGHT, makeCanvas);
   } finally {
     sample?.close();
     input.dispose();
+  }
+}
+
+export async function readSubmissionThumbnail(
+  request,
+  submission,
+  time,
+  signal,
+  makeCanvas = () => document.createElement('canvas'),
+) {
+  signal.throwIfAborted();
+  const media = openSubmissionMedia(request, submission, {signal, preview: true});
+  let sample;
+  try {
+    const track = await media.videoInput.getPrimaryVideoTrack();
+    if (!track) throw new Error('视频轨道为空');
+    sample = await new VideoSampleSink(track).getSample(time);
+    signal.throwIfAborted();
+    if (!sample) throw new Error('该位置没有可解码的画面');
+    return renderSampleCanvas(sample, 160, 90, makeCanvas);
+  } finally {
+    sample?.close();
+    media.dispose();
   }
 }

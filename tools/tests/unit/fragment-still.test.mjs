@@ -74,3 +74,30 @@ test('frames keep their shape inside a landscape thumbnail', () => {
     [54.6875, 0, 50.625, 90],
   ]);
 });
+
+test('64-bit MP4 box headers advance child offsets by 16 bytes instead of 8', () => {
+  const bytes = new Uint8Array(240),
+    view = new DataView(bytes.buffer);
+  const write32 = (offset, type, size) => {
+    view.setUint32(offset, size);
+    for (let i = 0; i < 4; i++) bytes[offset + 4 + i] = type.charCodeAt(i);
+  };
+  const write64 = (offset, type, size) => {
+    view.setUint32(offset, 1);
+    for (let i = 0; i < 4; i++) bytes[offset + 4 + i] = type.charCodeAt(i);
+    view.setBigUint64(offset + 8, BigInt(size));
+  };
+  write32(0, 'ftyp', 32);
+  write64(32, 'moof', 84);
+  write64(48, 'traf', 68);
+  write32(64, 'tfhd', 16);
+  view.setUint32(72, 0x20002);
+  write32(80, 'trun', 36);
+  view.setUint32(88, 0xb05);
+  view.setUint32(92, 2);
+  view.setInt32(96, 100);
+  view.setUint32(104, 500);
+  view.setUint32(108, 600);
+  write64(116, 'mdat', 2000);
+  assert.deepEqual(openingLayout(bytes), {pictureEnd: 32 + 100 + 600, mediaEnd: 116 + 2000});
+});

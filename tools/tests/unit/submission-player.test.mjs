@@ -391,3 +391,36 @@ for (const [width, height] of [
     f.player.destroy();
   });
 }
+
+test('double-clicking the submission canvas enters fullscreen on fullscreenTarget', async () => {
+  const video = new PageVideo();
+  const canvas = new EventTarget();
+  Object.assign(canvas, {
+    width: 0,
+    height: 0,
+    getContext: () => ({drawImage() {}, clearRect() {}}),
+  });
+  let requested = 0;
+  const wrap = {
+    requestFullscreen() {
+      requested++;
+      return Promise.resolve();
+    },
+  };
+  const player = createSubmissionPlayer({
+    canvas,
+    fullscreenTarget: wrap,
+    loading: {},
+    getVideo: () => video,
+    isCurrent: () => true,
+    onTime() {},
+    onState() {},
+    status() {},
+    getRange: () => ({start: 0, end: 10}),
+    createPreview: () => ({read: async () => null, dispose() {}}),
+  });
+  await player.load({duration: 100}, new AbortController().signal);
+  canvas.dispatchEvent(new Event('dblclick'));
+  assert.equal(requested, 1);
+  player.destroy();
+});

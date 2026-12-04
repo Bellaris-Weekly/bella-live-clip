@@ -317,8 +317,9 @@ export function createDiagnosticReporter({
           const heap = globalThis.performance?.memory;
           if (heap) runtime.jsHeapBytes = number(heap.usedJSHeapSize);
           const suffix = outcome;
+          const currentSequence = sequence++;
           const payload = {
-            id: `${operation}:${sequence++}`,
+            id: operation,
             source: 'bella-live-clip',
             event: `${action}_${suffix}`,
             level: outcome === 'failed' ? 'error' : ['stalled', 'partial'].includes(outcome) ? 'warn' : 'info',
@@ -331,7 +332,7 @@ export function createDiagnosticReporter({
                 id: operation,
                 action,
                 outcome,
-                sequence: sequence - 1,
+                sequence: currentSequence,
                 startedAt,
                 clientAt: clock(),
                 elapsedMs,

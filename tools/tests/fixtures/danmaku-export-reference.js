@@ -295,7 +295,7 @@ export async function exportSelection(
         message = '正在读取弹幕和表情';
         report();
         const {sourceClock} = await import('../../../src/danmaku/clock.js');
-        const {createDanmakuCompositor} = await import('../../../src/danmaku/compositor.js');
+        const {createDanmakuCompositor} = await import('./danmaku-compositor-reference.js');
         const track = await input.getPrimaryVideoTrack();
         if (!(await track.canDecode())) throw new Error('当前浏览器无法解码视频，不能压制弹幕。');
         if (await track.getRotation()) throw new Error('当前暂不支持旋转视频压制弹幕。');
