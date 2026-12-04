@@ -241,6 +241,7 @@ export async function exportSelection(
       destination,
       preparedComments,
       preparedEmoteCatalog,
+      preparedBlacklist,
       failure,
       saved = false;
     const entries = new Map(),
@@ -281,12 +282,18 @@ export async function exportSelection(
     }
     try {
       if (danmaku) {
-        const [{prepareComments}, {loadEmoteCatalog}] = await Promise.all([
-          import('../danmaku/archive.js'),
-          import('../danmaku/emotes.js'),
-        ]);
+        const [{prepareComments}, {loadEmoteCatalog}, {coerceDanmakuBlacklist, loadDanmakuBlacklist}] =
+          await Promise.all([
+            import('../danmaku/archive.js'),
+            import('../danmaku/emotes.js'),
+            import('../danmaku/blacklist.js'),
+          ]);
         const finishArchive = metrics.start('archiveSetup');
         preparedComments = prepareComments(record, {signal}).finally(finishArchive);
+        preparedBlacklist = danmaku.blacklist
+          ? Promise.resolve(coerceDanmakuBlacklist(danmaku.blacklist))
+          : loadDanmakuBlacklist({signal, cache: danmaku.blacklistCache});
+        void preparedBlacklist.catch(() => {});
         const finishCatalog = metrics.start('emoteCatalog');
         const controller = new AbortController();
         preparedEmoteCatalog = {
@@ -371,6 +378,7 @@ export async function exportSelection(
         const result = await exportStreamingDanmaku(savingApi, record, expanded, plan, {
           origin,
           adjustment: danmaku.adjustment,
+          blacklist: await preparedBlacklist,
           preparedComments,
           preparedEmoteCatalog,
           createTemporary,
@@ -480,6 +488,7 @@ export async function exportSelection(
         failure,
         () => preparedComments?.catch(() => {}),
         () => preparedEmoteCatalog?.promise.catch(() => {}),
+        () => preparedBlacklist?.catch(() => {}),
         () => input?.dispose(),
         () => (destination && !saved ? destination.remove() : undefined),
         () => temporary?.remove(),

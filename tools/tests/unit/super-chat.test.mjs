@@ -161,7 +161,8 @@ test('SCs get queue priority, wait five seconds, and cannot block a smaller ordi
   blocked.advance(0);
   assert.equal(blocked.active.length, 1);
   assert.equal(blocked.active[0].order, 1);
-  assert.equal(visibleComment({...event('sc', 0, 0), text: '喜欢主播加关注，点点红包抽礼物'}), true);
+  assert.equal(visibleComment({...event('sc', 0, 0), text: '喜欢主播加关注，点点红包抽礼物'}), false);
+  assert.equal(visibleComment({...event('sc', 0, 0), text: '正常醒目留言'}), true);
 });
 
 test('long SC survives a cut beyond ordinary preroll and matches uninterrupted layout', () => {
@@ -214,7 +215,7 @@ test('collector SC fields and receipt order reach the browser without merging eq
     ['test:1', 'test:2', 'test:3', 'test:4'],
   );
   assert.equal(events[0].text, events[2].text);
-  assert.ok(rows.filter(row => row.kind !== 'sc').every(row => row.uid === null || typeof row.uid === 'string'));
+  assert.ok(rows.every(row => row.uid === null || typeof row.uid === 'string'));
 });
 
 test('member comments are capsules: matched by UID, first in the queue, always scrolling', () => {

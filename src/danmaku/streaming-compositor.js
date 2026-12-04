@@ -1,7 +1,8 @@
 import {mapConcurrent} from '../shared/concurrent.js';
 import {createDanmakuPainter, danmakuFontSize} from './compositor.js';
 import {loadEmoteCatalog, loadEmotes, referencedEmotes} from './emotes.js';
-import {visibleComment} from './layout.js';
+import {visibleFilter} from './layout.js';
+import {coerceDanmakuBlacklist} from './blacklist.js';
 import {avatarSize, commentPreroll} from './super-chat.js';
 import {createAvatarCache} from './avatars.js';
 
@@ -23,8 +24,11 @@ export async function createStreamingCompositor(
     metrics,
     preparedEmoteCatalog,
     emoteCache,
+    blacklist,
   },
 ) {
+  const policy = coerceDanmakuBlacklist(blacklist);
+  const isVisible = visibleFilter(policy);
   const assets = new Map(),
     budget = {used: 0, compressed: 0};
   let catalog = preparedEmoteCatalog?.promise,
@@ -133,14 +137,16 @@ export async function createStreamingCompositor(
   }
   async function supplyWindow(events, speculative) {
     signal?.throwIfAborted();
+    const visible = events.filter(isVisible);
     const retained = painter
       ? [...painter.layout.active, ...painter.layout.waiting, ...painter.layout.events.slice(painter.layout.cursor)]
       : [];
-    avatars.prefetch(events, retained.concat(events));
-    const names = referencedEmotes(retained.concat(events).filter(visibleComment));
+    const combined = retained.concat(visible);
+    avatars.prefetch(visible, combined);
+    const names = referencedEmotes(combined);
     // Speculation may evict idle entries, but cannot pin future bytes ahead of
     // current playback and make a required decoder fail its budget.
-    pinned = speculative ? referencedEmotes(retained.filter(visibleComment)) : names;
+    pinned = speculative ? referencedEmotes(retained) : names;
     for (const name of names)
       if (assets.has(name)) {
         const asset = assets.get(name);
@@ -173,7 +179,7 @@ export async function createStreamingCompositor(
     }
     // Fetch compressed input now; decoder creation and frame retention stay on demand.
     if (foregroundPrepared) prefetchAssets(names);
-    else if (speculative) for (const name of referencedEmotes(events.filter(visibleComment))) deferredNames.add(name);
+    else if (speculative) for (const name of referencedEmotes(visible)) deferredNames.add(name);
   }
   async function advanceWindows(time) {
     while (time >= until && next) {
@@ -207,7 +213,7 @@ export async function createStreamingCompositor(
       // them. Export retains its existing eager prefetch behavior.
       foregroundPrepared = true;
       const remaining = [...active, ...painter.layout.waiting, ...painter.layout.events.slice(painter.layout.cursor)];
-      prefetchAssets(new Set([...referencedEmotes(remaining.filter(visibleComment)), ...deferredNames]));
+      prefetchAssets(new Set([...referencedEmotes(remaining), ...deferredNames]));
       deferredNames.clear();
     }
   }
@@ -263,7 +269,7 @@ export async function createStreamingCompositor(
     painter = createDanmakuPainter(
       initial,
       {assets, avatars, close: closeAssets},
-      {start, sourceTime, width, height, signal, metrics},
+      {start, sourceTime, width, height, signal, metrics, blacklist: policy},
     );
     prefetch();
     return {

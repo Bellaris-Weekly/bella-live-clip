@@ -1,7 +1,8 @@
 import {VideoSample} from 'mediabunny';
 import {loadComments} from './archive.js';
 import {loadEmotes, textTokens, emoteFrame} from './emotes.js';
-import {DanmakuLayout, visibleComment} from './layout.js';
+import {DanmakuLayout, visibleFilter} from './layout.js';
+import {coerceDanmakuBlacklist} from './blacklist.js';
 import {createSpriteCache} from './sprite-cache.js';
 import {commentPreroll, isCapsule, measureCapsule, drawCapsule, avatarSize, SC_OPACITY} from './super-chat.js';
 import {createAvatarCache} from './avatars.js';
@@ -16,9 +17,10 @@ export const danmakuFontSize = height => (40 * height) / 1080;
 
 export async function createDanmakuCompositor(
   record,
-  {origin, start, end, sourceTime, width, height, adjustment, signal, fetcher, prepared},
+  {origin, start, end, sourceTime, width, height, adjustment, signal, fetcher, prepared, blacklist},
 ) {
   if (width * height > 3840 * 2160) throw new Error('弹幕压制画面超过 4K 内存预算，请选择更低画质。');
+  const policy = coerceDanmakuBlacklist(blacklist);
   const events = await loadComments(record, {
     origin,
     start: sourceTime(start) - commentPreroll(width, height),
@@ -29,20 +31,25 @@ export async function createDanmakuCompositor(
     prepared,
   });
   prepared = undefined;
+  const visible = events.filter(visibleFilter(policy));
   const fontSize = danmakuFontSize(height);
-  const resources = await loadEmotes(events.filter(visibleComment), record.room, fontSize, {signal, fetcher});
+  const resources = await loadEmotes(visible, record.room, fontSize, {signal, fetcher});
   const avatars = createAvatarCache({signal, fetcher, size: avatarSize(fontSize)});
-  avatars.prefetch(events);
+  avatars.prefetch(visible);
   const close = resources.close.bind(resources);
   resources.avatars = avatars;
   resources.close = () => {
     avatars.close();
     close();
   };
-  return createDanmakuPainter(events, resources, {start, sourceTime, width, height, signal});
+  return createDanmakuPainter(events, resources, {start, sourceTime, width, height, signal, blacklist: policy});
 }
 
-export function createDanmakuPainter(events, resources, {start, sourceTime, width, height, signal, metrics}) {
+export function createDanmakuPainter(
+  events,
+  resources,
+  {start, sourceTime, width, height, signal, metrics, blacklist},
+) {
   if (width * height > 3840 * 2160) throw new Error('弹幕压制画面超过 4K 内存预算，请选择更低画质。');
   const fontSize = danmakuFontSize(height);
   try {
@@ -155,6 +162,7 @@ export function createDanmakuPainter(events, resources, {start, sourceTime, widt
       height,
       measure,
       start: sourceTime(start) - commentPreroll(width, height),
+      blacklist,
     });
     let previous = [],
       regions = [],

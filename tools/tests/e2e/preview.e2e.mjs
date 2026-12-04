@@ -392,21 +392,23 @@ async function danmakuPage({missing = false, delay = 0, parts = 1} = {}) {
     requests.push(url);
     if (delay) await new Promise(resolve => setTimeout(resolve, delay));
     if (state.missing && url.includes('live-archive')) return route.fulfill({status: 404});
-    const body = url.includes('live-archive')
-      ? url.endsWith('index.json')
-        ? JSON.stringify({
-            schemaVersion: 1,
-            sessions: Array.from({length: parts}, (_, part) => ({
-              live_key: 'k',
-              part,
-              path: `live-archive/v1/1/k${part}.parquet`,
-              bytes: fixture.length,
-            })),
-          })
-        : fixture
-      : url.endsWith('index.json')
-        ? JSON.stringify({catalog: 'catalog.json'})
-        : JSON.stringify({emotes: []});
+    const body = url.includes('daily-danmaku')
+      ? '[]'
+      : url.includes('live-archive')
+        ? url.endsWith('index.json')
+          ? JSON.stringify({
+              schemaVersion: 1,
+              sessions: Array.from({length: parts}, (_, part) => ({
+                live_key: 'k',
+                part,
+                path: `live-archive/v1/1/k${part}.parquet`,
+                bytes: fixture.length,
+              })),
+            })
+          : fixture
+        : url.endsWith('index.json')
+          ? JSON.stringify({catalog: 'catalog.json'})
+          : JSON.stringify({emotes: []});
     await route.fulfill({body, headers: {'Access-Control-Allow-Origin': '*'}});
   });
   await page.goto(`${origin}/`);

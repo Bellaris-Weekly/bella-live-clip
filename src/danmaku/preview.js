@@ -48,8 +48,17 @@ export function createDanmakuPreview({video, canvas, getFrame, onError = () => {
         import('./parquet.js'),
         import('./streaming-compositor.js'),
         import('./preview-emotes.js'),
+        import('./blacklist.js'),
       ]);
-      source = {...configuration, controller, modules, comments: null, clocks: new Map(), notified: false};
+      source = {
+        ...configuration,
+        controller,
+        modules,
+        comments: null,
+        blacklist: null,
+        clocks: new Map(),
+        notified: false,
+      };
       const owner = source;
       owner.metrics = createExportMetrics();
       beginReport(owner, false);
@@ -81,6 +90,7 @@ export function createDanmakuPreview({video, canvas, getFrame, onError = () => {
     // Start independent downloads while the video is still buffering. Warmup
     // failures are observed here and retried/reported by the demanded frame.
     void commentsFor(owner).catch(() => {});
+    void blacklistFor(owner).catch(() => {});
     owner.catalogWarm ??= owner.emotes
       .then(cache => {
         const finish = owner.metrics.start('emoteCatalog');
@@ -90,6 +100,17 @@ export function createDanmakuPreview({video, canvas, getFrame, onError = () => {
         owner.catalogWarm = null;
       });
     if (owner.part) void clockFor(owner, owner.part).catch(() => {});
+  }
+  function blacklistFor(owner) {
+    owner.blacklist ??= owner.modules.then(([, , , , {coerceDanmakuBlacklist, loadDanmakuBlacklist}]) => {
+      const signal = owner.controller.signal;
+      signal.throwIfAborted();
+      return owner.danmakuBlacklist
+        ? coerceDanmakuBlacklist(owner.danmakuBlacklist)
+        : loadDanmakuBlacklist({signal, cache: owner.blacklistCache});
+    });
+    void owner.blacklist.catch(() => {});
+    return owner.blacklist;
   }
   function commentsFor(owner) {
     owner.comments ??= owner.modules
@@ -157,12 +178,14 @@ export function createDanmakuPreview({video, canvas, getFrame, onError = () => {
     return owner.clocks.get(key);
   }
   async function prepare(owner, frame, width, height, signal) {
-    const [{metadata, reader}, clock, [, {streamClock}, {createStreamingCompositor}], emoteCache] = await Promise.all([
-      commentsFor(owner),
-      clockFor(owner, frame.part),
-      owner.modules,
-      owner.emotes,
-    ]);
+    const [{metadata, reader}, clock, [, {streamClock}, {createStreamingCompositor}], emoteCache, blacklist] =
+      await Promise.all([
+        commentsFor(owner),
+        clockFor(owner, frame.part),
+        owner.modules,
+        owner.emotes,
+        blacklistFor(owner),
+      ]);
     signal.throwIfAborted();
     const origin = streamOrigin(streamClock(metadata), clock.origin) ?? clock.origin;
     const finish = owner.metrics.start('compositorInit');
@@ -179,6 +202,7 @@ export function createDanmakuPreview({video, canvas, getFrame, onError = () => {
         height,
         signal,
         emoteCache,
+        blacklist,
         metrics: owner.metrics,
       });
     } finally {

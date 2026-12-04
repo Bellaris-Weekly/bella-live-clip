@@ -21,11 +21,16 @@ is part of the renderer.
 
 ## 3. Contract
 
-DM and SC rows require stable `event_id` and integer `order`. Equal text remains
+DM and SC rows require stable `event_id` and integer `order`, and normalize nullable
+`uid` as decimal strings (including 16-digit UIDs). Equal text remains
 separate receipts; overlapping archive partitions emit each receipt once. SC adds
 `sc_id`, `price`, `bg_color`, `header_color`, `font_color`, and nullable `face`.
 The paid event becomes `kind: 'sc', mode: 1` at normalization. Missing required
-schema fields fail visibly rather than switching source formats.
+schema fields fail visibly rather than switching source formats. Ordinary comments
+and SCs are filtered through `DanmakuBlacklist` (built-in `区宝宝日常` and red-envelope
+promotional keywords plus a per-session/per-export remote snapshot from
+`daily-danmaku/danmaku-blacklist.json` with local cache fallback) before entering
+layout or emote/avatar prefetch, leaving raw archive rows untouched.
 
 The B capsule has a dark `header_color` head with white currency/amount, a light
 `bg_color` body with tier-colored text, a circular static avatar with a white ring, and
@@ -67,7 +72,8 @@ capsule without changing its dimensions or stalling media.
 A danmaku row whose `uid` is one of `MEMBERS` (any member, so visits count too)
 is a member comment. It shares the common scrolling speed and SC top layer but is drawn as a
 distinct, fully opaque band and always scrolls, even if sent as a fixed comment.
-Promotion text filtering does not apply; text made only of whitespace or
+The keyword/UID blacklist (including default promotional phrases and remote entries)
+does not apply to member comments; text made only of whitespace or
 zero-width characters is skipped.
 
 The band is always two lines tall: a two-line emote (`1.8 * fontSize`) plus a

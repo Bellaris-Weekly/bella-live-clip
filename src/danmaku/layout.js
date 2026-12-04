@@ -1,24 +1,30 @@
 import {anchorOf, isCapsule, isSuperChat, scrollSpeed, SC_WAIT, MEMBER_WAIT, SC_PRIORITY_PRICE} from './super-chat.js';
-const BLOCKED = new Set(['喜欢主播加关注，点点红包抽礼物', '点点红包，关注主播抽礼物～', '老板大气！点点红包抽礼物']);
+import {coerceDanmakuBlacklist, DEFAULT_DANMAKU_BLACKLIST} from './blacklist.js';
 const TICKS = 60;
+const VISIBLE_TEXT = /[^\s\u200b-\u200d\u2060\ufeff]/u;
 const priority = event =>
   anchorOf(event) ? 0 : isSuperChat(event) && Number(event.price) >= SC_PRIORITY_PRICE ? 1 : 2;
 
-// Member comments are never filtered as promotions; invisible-only text is.
-export const visibleComment = item =>
+// Member comments bypass the blacklist; invisible-only text is still skipped.
+export const visibleComment = (item, blacklist = DEFAULT_DANMAKU_BLACKLIST) =>
   [1, 4, 5].includes(item.mode) &&
-  (isSuperChat(item) ||
-    (anchorOf(item)
-      ? /[^\s\u200b-\u200d\u2060\ufeff]/u.test(String(item.text))
-      : !BLOCKED.has(String(item.text).trim())));
+  (anchorOf(item) ? VISIBLE_TEXT.test(String(item.text)) : !coerceDanmakuBlacklist(blacklist).matches(item));
+
+export const visibleFilter = blacklist => {
+  const policy = coerceDanmakuBlacklist(blacklist);
+  return item =>
+    [1, 4, 5].includes(item.mode) && (anchorOf(item) ? VISIBLE_TEXT.test(String(item.text)) : !policy.matches(item));
+};
 
 export class DanmakuLayout {
-  constructor(events, {width, height, measure, start}) {
+  constructor(events, {width, height, measure, start, blacklist}) {
     this.width = width;
     this.height = height;
     this.scale = height / 1080;
     this.measure = measure;
-    this.events = events.filter(visibleComment).sort((a, b) => a.time - b.time || a.order - b.order);
+    this.blacklist = coerceDanmakuBlacklist(blacklist);
+    this.isVisible = visibleFilter(this.blacklist);
+    this.events = events.filter(this.isVisible).sort((a, b) => a.time - b.time || a.order - b.order);
     this.cursor = 0;
     this.tick = Math.floor(start * TICKS);
     this.active = [];
@@ -30,7 +36,7 @@ export class DanmakuLayout {
   append(events) {
     this.events = this.events
       .slice(this.cursor)
-      .concat(events.filter(visibleComment))
+      .concat(events.filter(this.isVisible))
       .sort((a, b) => a.time - b.time || a.order - b.order);
     this.cursor = 0;
   }

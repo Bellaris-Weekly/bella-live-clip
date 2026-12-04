@@ -64,6 +64,10 @@ export function createComposer({
   const templateForm = createTemplateForm(host('composeForm'));
   const transport = createUploadTransport(gmRequest);
   const cover = createCover({get, set});
+  const blacklistCache = {
+    read: () => get('danmaku.blacklistCache', null),
+    write: value => set('danmaku.blacklistCache', value),
+  };
   let current,
     selectedMark,
     pickedFrame = null,
@@ -300,7 +304,7 @@ export function createComposer({
                 await exportSelection(mediaApi, own.record, groups, own.selection, {
                   signal,
                   precise: own.mode !== 'copy',
-                  danmaku: own.mode === 'danmaku' ? {adjustment: 0} : null,
+                  danmaku: own.mode === 'danmaku' ? {adjustment: 0, blacklistCache} : null,
                   metrics,
                   createTemporary: options => createTemporaryMedia({...options, storage}),
                   maxFiles: 1,

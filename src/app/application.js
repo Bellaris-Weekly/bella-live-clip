@@ -301,6 +301,10 @@ export function createApp({
       return recordingStreams(owner, parts, playlists.request, signal, recordStreams);
     },
   };
+  const blacklistCache = {
+    read: () => get('danmaku.blacklistCache', null),
+    write: value => set('danmaku.blacklistCache', value),
+  };
   const danmakuPreview = createDanmakuPreview({
     video,
     canvas: $('danmakuPreview'),
@@ -731,6 +735,7 @@ export function createApp({
         );
       },
       request: mediaApi.request,
+      blacklistCache,
     });
     // Warm only the current part alongside the player. Full-recording work
     // (such as size estimates) starts after the first video frame.
@@ -962,7 +967,8 @@ export function createApp({
       plan: () => recordingPlan,
       estimate: () => estimate,
       exportMode,
-      danmaku: () => (!isSubmission() && !store.whole.value && exportMode() === 'danmaku' ? {adjustment: 0} : null),
+      danmaku: () =>
+        !isSubmission() && !store.whole.value && exportMode() === 'danmaku' ? {adjustment: 0, blacklistCache} : null,
       segments: () => segments,
       segmentIndex: () => segmentIndex,
       total: () => playbackTotal,

@@ -134,22 +134,17 @@ export async function readDanmaku(file, {from = -Infinity, to = Infinity, signal
         metadata,
         rowStart: group.rowStart,
         rowEnd: group.rowEnd,
-        columns:
-          group.section === 'sc'
-            ? [
-                'sec',
-                't',
-                'text',
-                'sc_id',
-                'price',
-                'bg_color',
-                'header_color',
-                'font_color',
-                'face',
-                'event_id',
-                'order',
-              ]
-            : ['sec', 't', 'sent', 'uid', 'text', 'mode', 'color', 'event_id', 'order'],
+        columns: [
+          'sec',
+          't',
+          'uid',
+          'text',
+          'event_id',
+          'order',
+          ...(group.section === 'sc'
+            ? ['sc_id', 'price', 'bg_color', 'header_color', 'font_color', 'face']
+            : ['sent', 'mode', 'color']),
+        ],
         compressors: {ZSTD: (input, output) => decompress(input, new Uint8Array(output))},
       });
     const values = await (readGroup ? readGroup(group.i, group.size, load) : load());
@@ -166,6 +161,7 @@ export async function readDanmaku(file, {from = -Infinity, to = Infinity, signal
       if (time >= from && time <= to) {
         retainedBytes += String(row.text).length * 2 + 128;
         if (retainedBytes > 16 * 1024 * 1024) throw new Error('弹幕文字超过内存预算，请缩短选区。');
+        const uid = row.uid == null ? null : String(row.uid);
         if (row.sec === 'sc') {
           if (
             !Number.isFinite(Number(row.price)) ||
@@ -174,8 +170,8 @@ export async function readDanmaku(file, {from = -Infinity, to = Infinity, signal
             !row.text.trim()
           )
             continue;
-          rows.push({...row, kind: 'sc', mode: 1, color: 0xffffff, price: Number(row.price)});
-        } else rows.push({...row, uid: row.uid == null ? null : String(row.uid)});
+          rows.push({...row, uid, kind: 'sc', mode: 1, color: 0xffffff, price: Number(row.price)});
+        } else rows.push({...row, uid});
       }
       if (rows.length > MAX_EVENTS) throw new Error('选区内弹幕过多，请缩短选区后重试。');
     }

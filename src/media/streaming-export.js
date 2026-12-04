@@ -31,6 +31,7 @@ export async function exportStreamingDanmaku(
   {
     origin,
     adjustment,
+    blacklist,
     preparedComments,
     preparedEmoteCatalog,
     createTemporary,
@@ -151,6 +152,7 @@ export async function exportStreamingDanmaku(
     try {
       compositor = await createStreamingCompositor(record, {
         preparedEmoteCatalog,
+        blacklist,
         reader,
         metrics,
         origin,

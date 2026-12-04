@@ -127,18 +127,22 @@ test(
               contentType: 'image/gif',
               headers: {'Access-Control-Allow-Origin': '*'},
             });
-          const body = url.includes('live-archive')
-            ? url.endsWith('index.json')
-              ? JSON.stringify({
-                  schemaVersion: 1,
-                  live: [{live_key: 'test', part: 1, path: 'live-archive/v1/1/live/test.parquet'}],
-                })
-              : fixture
-            : url.endsWith('index.json')
-              ? JSON.stringify({catalog: 'catalog.json'})
-              : JSON.stringify({
-                  emotes: [{name: '[花]', kind: 'emoji', file: 'flower.gif', width: 128, height: 128, animated: true}],
-                });
+          const body = url.includes('daily-danmaku')
+            ? '[]'
+            : url.includes('live-archive')
+              ? url.endsWith('index.json')
+                ? JSON.stringify({
+                    schemaVersion: 1,
+                    live: [{live_key: 'test', part: 1, path: 'live-archive/v1/1/live/test.parquet'}],
+                  })
+                : fixture
+              : url.endsWith('index.json')
+                ? JSON.stringify({catalog: 'catalog.json'})
+                : JSON.stringify({
+                    emotes: [
+                      {name: '[花]', kind: 'emoji', file: 'flower.gif', width: 128, height: 128, animated: true},
+                    ],
+                  });
           return route.fulfill({body, headers: {'Access-Control-Allow-Origin': '*'}});
         });
       }
