@@ -1,3 +1,6 @@
+import {parseBeijingWallTime} from '../shared/format.js';
+import {normalizeHdslbImageUrl} from '../shared/url.js';
+
 // Faces render on members' own danmaku; old CDN files stay valid after changes.
 export const MEMBERS = Object.freeze([
   {
@@ -45,21 +48,14 @@ export const MEMBERS = Object.freeze([
   },
 ]);
 
+export const EXPORT_MODES = Object.freeze({copy: '原画', precise: '精确', danmaku: '弹幕'});
+
 // Only these members' streams are in the published schedule.
 export const SCHEDULE_MEMBERS = MEMBERS.filter(member => ['bella', 'diana', 'eileen'].includes(member.id));
 export const hasSchedule = room => SCHEDULE_MEMBERS.some(member => member.room === Number(room));
 
 // A poster is decoration: anything but a platform image is simply not shown.
-function imageUrl(value) {
-  if (typeof value !== 'string' || !value) return null;
-  try {
-    const url = new URL(value.replace(/^\/\//, 'https://'));
-    url.protocol = 'https:';
-    return url.hostname === 'hdslb.com' || url.hostname.endsWith('.hdslb.com') ? url.href : null;
-  } catch {
-    return null;
-  }
-}
+const imageUrl = value => normalizeHdslbImageUrl(value);
 
 export function recordFromReplay(item, member) {
   if (typeof item.live_key !== 'string') throw new Error('场次编号格式异常，请刷新场次列表。');
@@ -98,12 +94,11 @@ export function roomFromBaseInfo(data, room) {
   }
   if (info.live_status !== 1) return info;
   // This endpoint returns Beijing wall time, without a timezone suffix.
-  const time = info.live_time;
   const start =
-    typeof time === 'string' && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(time)
-      ? Date.parse(`${time.replace(' ', 'T')}+08:00`) / 1000
-      : NaN;
-  if (!Number.isFinite(start) || start <= 0) {
+    typeof info.live_time === 'string' && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(info.live_time)
+      ? parseBeijingWallTime(info.live_time)
+      : null;
+  if (!start) {
     throw new Error('直播开播时间不可用，请稍后重新检查。');
   }
   return {...info, live_start_time: start};

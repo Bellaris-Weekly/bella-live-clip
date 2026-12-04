@@ -12,6 +12,10 @@ import {startPageBridge} from './services/page-bridge.js';
 import {createStudioClient, startLink, TOKEN_KEY} from './preview/studio.js';
 
 let studio;
+const version = readScriptMetadata(metadataText).version;
+const get = (key, fallback) => GM_getValue(`biliClip.${key}`, fallback);
+const set = (key, value) => GM_setValue(`biliClip.${key}`, value);
+const gmRequest = options => GM_xmlhttpRequest(options);
 const screenshotShortcut =
   location.hostname === 'studio.bk0717.com'
     ? null
@@ -22,12 +26,10 @@ const screenshotShortcut =
         write: value => GM_setValue(SCREENSHOT_PREF_KEY, value),
       });
 if (typeof __PREVIEW__ !== 'undefined' && __PREVIEW__) {
-  const get = (key, fallback) => GM_getValue(`biliClip.${key}`, fallback);
-  const set = (key, value) => GM_setValue(`biliClip.${key}`, value);
   if (location.hostname === 'studio.bk0717.com') {
-    startLink({target: unsafeWindow, location, set, version: readScriptMetadata(metadataText).version});
+    startLink({target: unsafeWindow, location, set, version});
   } else {
-    studio = createStudioClient({get, set, request: GM_xmlhttpRequest});
+    studio = createStudioClient({get, set, request: gmRequest});
     const check = () => void studio.check().catch(() => {});
     GM_addValueChangeListener(`biliClip.${TOKEN_KEY}`, (_key, old, value) => {
       if (old?.token !== value?.token) check();
@@ -43,18 +45,19 @@ if (location.hostname === 'live.bilibili.com' || parseSubmissionUrl(location.hre
 if (location.hostname === 'studio.bk0717.com') {
   startPageBridge({
     name: 'bella-live-clip',
-    version: readScriptMetadata(metadataText).version,
-    request: GM_xmlhttpRequest,
+    version,
+    request: gmRequest,
     target: unsafeWindow,
   });
 } else if (window.top === window && !document.getElementById('bella-live-clip-host')) {
   const diagnostics = createDiagnosticReporter({
     endpoint: typeof __LOG_SERVICE_ENDPOINT__ === 'string' ? __LOG_SERVICE_ENDPOINT__ : '',
-    request: GM_xmlhttpRequest,
-    version: readScriptMetadata(metadataText).version,
+    request: gmRequest,
+    version,
     userAgent: navigator.userAgent,
   });
-  const request = createRequest(GM_xmlhttpRequest);
+  const request = createRequest(gmRequest);
+  const pageFetch = unsafeWindow.fetch.bind(unsafeWindow);
   const app = createApp({
     screenshotShortcut,
     ...(typeof __PREVIEW__ !== 'undefined' && __PREVIEW__
@@ -67,15 +70,16 @@ if (location.hostname === 'studio.bk0717.com') {
         }
       : {}),
     diagnostics,
+    gmRequest,
     api: new BiliApi(request),
-    mediaRequest: createMediaRequest({pageFetch: unsafeWindow.fetch.bind(unsafeWindow), fallback: request}),
-    submissionRequest: createSubmissionRequest(unsafeWindow.fetch.bind(unsafeWindow)),
+    mediaRequest: createMediaRequest({pageFetch, fallback: request}),
+    submissionRequest: createSubmissionRequest(pageFetch),
     // Native Window methods need the page window, not the userscript sandbox receiver.
     saveFilePicker:
       typeof unsafeWindow.showSaveFilePicker === 'function' ? unsafeWindow.showSaveFilePicker.bind(unsafeWindow) : null,
     storage: unsafeWindow.navigator?.storage,
-    get: (key, fallback) => GM_getValue(`biliClip.${key}`, fallback),
-    set: (key, value) => GM_setValue(`biliClip.${key}`, value),
+    get,
+    set,
   });
   GM_registerMenuCommand('打开贝报切片助手', app.open);
 }

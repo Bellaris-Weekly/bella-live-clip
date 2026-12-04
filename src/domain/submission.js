@@ -1,3 +1,5 @@
+import {normalizeMediaUrl} from '../shared/url.js';
+
 export function parseSubmissionUrl(value) {
   let url;
   try {
@@ -28,34 +30,12 @@ export function submissionPart(metadata, route) {
   return page;
 }
 
-// Keep in sync with the media-domain @connect declarations in src/header.txt.
-// The API can prefer peer CDN nodes on arbitrary domains/ports. Their ordinary
-// CDN backups carry the same representation and work within existing permissions.
-const MEDIA_DOMAINS = ['bilivideo.com', 'bilivideo.cn', 'acgvideo.com', 'hdslb.com'];
-
-function allowedMedia(value) {
-  let url;
-  try {
-    url = new URL(value);
-  } catch {
-    return null;
-  }
-  if (
-    !['http:', 'https:'].includes(url.protocol) ||
-    url.port ||
-    !MEDIA_DOMAINS.some(domain => url.hostname === domain || url.hostname.endsWith(`.${domain}`))
-  )
-    return null;
-  // Preserve the complete signed path/query; only upgrade the transport protocol.
-  return String(value).replace(/^http:/i, 'https:');
-}
-
 function descriptor(stream) {
   const candidates = [
     stream.baseUrl ?? stream.base_url ?? stream.url,
     ...(stream.backupUrl ?? stream.backup_url ?? []),
   ];
-  const urls = [...new Set(candidates.map(allowedMedia).filter(Boolean))];
+  const urls = [...new Set(candidates.map(normalizeMediaUrl).filter(Boolean))];
   if (!urls.length) throw new Error('视频未返回受支持的 CDN 地址，请重新加载后重试。');
   const index = (stream.SegmentBase ?? stream.segment_base)?.indexRange ?? stream.segment_base?.index_range;
   let indexRange;

@@ -14,7 +14,7 @@ import {
   BlobSource,
   MP4,
 } from 'mediabunny';
-import {convertInput} from '../../../src/media/export.js';
+import {trimCopy} from '../../../src/media/smart-trim.js';
 import {exportSelection} from '../support/clip-export.mjs';
 import {saveRecording} from '../../../src/media/recording.js';
 import {avccUnits} from '../../../src/media/avc-packets.js';
@@ -378,10 +378,10 @@ test('选区预读网络失败会等待重连，保持处理进度并完成同�
   assert.equal(api.finishes.length, new Set(api.finishes).size);
 });
 
-test('convertInput 完成后由调用者继续使用和释放输入', async () => {
+test('trimCopy 完成后由调用者继续使用和释放输入', async () => {
   const input = new Input({source: new BlobSource(new Blob([await fixture()])), formats: [MP4]});
   try {
-    const blob = await convertInput(input, {start: 0.5, end: 1.5});
+    const blob = await trimCopy(input, {start: 0.5, end: 1.5});
     assert.ok(blob.size);
     assert.ok(await input.getPrimaryVideoTrack());
     assert.equal(await input.computeDuration(), 2);

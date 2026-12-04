@@ -7,7 +7,7 @@ import {deferred} from '../../../src/shared/deferred.js';
 import {memoryFile} from '../support/memory-file.mjs';
 import {createExportMetrics} from '../../../src/media/export-metrics.js';
 import {performanceLog} from '../../../src/shared/performance-log.js';
-import {waitForRetry} from '../../../src/services/retry-request.js';
+import {sleep} from '../../../src/shared/abortable-wait.js';
 
 const fixture = new Uint8Array(await readFile(new URL('../fixtures/danmaku.parquet', import.meta.url))).buffer;
 const metadata = await readMetadata(fixture);
@@ -544,7 +544,7 @@ for (const close of [false, true])
       files: [before],
       wait: (ms, signal) => {
         waiting.resolve();
-        return waitForRetry(ms, signal);
+        return sleep(ms, signal);
       },
     });
     const rejected = assert.rejects(reader.read(nextWindow), {name: 'AbortError'});

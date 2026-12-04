@@ -1,3 +1,4 @@
+import {formatTime} from '../shared/format.js';
 import {clamp} from '../shared/math.js';
 import {zoomWindow, panWindow, validateRange} from './timeline-model.js';
 import {isEditing} from './shortcuts.js';
@@ -60,12 +61,7 @@ export function createTimeline({
     tickTimes = [],
     renderedRange = null;
   const pct = t => clamp(((t - view.start) / (view.end - view.start)) * 100, 0, 100);
-  const timeLabel = t => {
-    const h = Math.floor(t / 3600),
-      m = Math.floor(t / 60) % 60,
-      s = Math.floor(t) % 60;
-    return [h, m, s].map(n => String(n).padStart(2, '0')).join(':');
-  };
+  const timeLabel = t => formatTime(Math.floor(t));
   const tickElements = Array.from({length: 5}, () => document.createElement('span'));
   ticks.replaceChildren(...tickElements);
   function renderPlayhead() {

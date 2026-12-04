@@ -152,8 +152,7 @@ window.setupDanmakuPreview = async () => {
   preview.setSource({
     record: r.record,
     part: streams[0],
-    loadGroups: signal => plan.load(signal),
-    request: r.api.request,
+    plan: () => plan,
   });
   r.player.seek(3);
   await settled(r, 4000);

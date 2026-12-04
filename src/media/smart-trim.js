@@ -7,27 +7,34 @@ import {createProgressGate} from '../shared/progress-gate.js';
 
 const verified = {verifyKeyPackets: true};
 
+async function findIdrBefore(sink, normalizer, time, tick, signal) {
+  let packet = await sink.getKeyPacket(time, verified);
+  while (packet && !normalizer.isIdr(packet)) {
+    signal?.throwIfAborted();
+    packet = await sink.getKeyPacket(packet.timestamp - tick, verified);
+  }
+  return packet;
+}
+
+async function findIdrAtOrAfter(sink, normalizer, initial, time, tick, signal) {
+  let packet = initial;
+  while (packet && (packet.timestamp < time - tick / 2 || !normalizer.isIdr(packet))) {
+    signal?.throwIfAborted();
+    packet = await sink.getNextKeyPacket(packet, verified);
+  }
+  return packet;
+}
+
 // Recovery-point keyframes may belong to open GOPs. Only IDR frames close all
 // references to the previous decoder configuration and permit a safe splice.
 export async function planVideoCut(track, {start, end, normalizer, signal}) {
   const sink = new EncodedPacketSink(track),
     tick = 1 / (await track.getTimeResolution());
-  async function previousIdr(time) {
-    let packet = await sink.getKeyPacket(time, verified);
-    while (packet && !normalizer.isIdr(packet)) {
-      signal?.throwIfAborted();
-      packet = await sink.getKeyPacket(packet.timestamp - tick, verified);
-    }
-    return packet;
-  }
-  let first = await previousIdr(start);
-  if (!first) first = await sink.getFirstKeyPacket(verified);
-  while (first && (first.timestamp < start - tick / 2 || !normalizer.isIdr(first))) {
-    signal?.throwIfAborted();
-    first = await sink.getNextKeyPacket(first, verified);
-  }
+  const firstCandidate =
+    (await findIdrBefore(sink, normalizer, start, tick, signal)) ?? (await sink.getFirstKeyPacket(verified));
+  const first = await findIdrAtOrAfter(sink, normalizer, firstCandidate, start, tick, signal);
   const reachesEnd = end >= (await track.computeDuration()) - tick / 2;
-  const last = reachesEnd ? undefined : await previousIdr(end);
+  const last = reachesEnd ? undefined : await findIdrBefore(sink, normalizer, end, tick, signal);
   signal?.throwIfAborted();
   if (!first || first.timestamp >= end || (!reachesEnd && (!last || first.timestamp >= last.timestamp))) {
     return {headEnd: end, tailStart: end, first: null, last: null};
@@ -142,6 +149,29 @@ async function trackMetadata(track) {
   return {languageCode, name: name ?? undefined, disposition};
 }
 
+async function muxAvcAacSession(
+  videoTrack,
+  audioTracks,
+  {fileHandle, signal, metrics, start, end, onProgress, stats, videoIterator, audioStart = start, audioEnd = end},
+) {
+  const session = await createMediaOutput({fileHandle, signal, metrics}),
+    {output} = session;
+  try {
+    const video = new EncodedVideoPacketSource('avc');
+    output.addVideoTrack(video, {...(await trackMetadata(videoTrack)), rotation: await videoTrack.getRotation()});
+    const streams = [{source: video, isVideo: true, iterator: videoIterator}];
+    for (const audio of audioTracks) {
+      signal?.throwIfAborted();
+      const source = new EncodedAudioPacketSource('aac');
+      output.addAudioTrack(source, await trackMetadata(audio));
+      streams.push({source, iterator: audioPackets(audio, {start: audioStart, end: audioEnd, signal})});
+    }
+    return await muxPackets(session, streams, {start, end, signal, onProgress, stats, metrics});
+  } finally {
+    await session.cancel();
+  }
+}
+
 async function smartTrim(tracks, {start, end, signal, onProgress, onProcessingStart, fileHandle, metrics}) {
   const videos = tracks.filter(track => track.type === 'video'),
     audios = tracks.filter(track => track.type === 'audio');
@@ -164,38 +194,26 @@ async function smartTrim(tracks, {start, end, signal, onProgress, onProcessingSt
   }
   const stats = {strategy: 'smart', encodedFrames: 0, copiedFrames: 0, sourceBitrate: settings.bitrate};
   onProgress(0, {...stats, message: plan.first ? '仅编码头尾，中间保留原画' : '选区较短，按原码率编码'});
-
-  const session = await createMediaOutput({fileHandle, signal, metrics}),
-    {output} = session;
-  try {
-    const video = new EncodedVideoPacketSource('avc');
-    output.addVideoTrack(video, {...(await trackMetadata(track)), rotation: await track.getRotation()});
-    const streams = [
-      {
-        source: video,
-        isVideo: true,
-        iterator: videoPackets(track, {
-          start,
-          end,
-          settings,
-          normalizer,
-          plan,
-          signal,
-          stats,
-          onProcessingStart,
-          metrics,
-        }),
-      },
-    ];
-    for (const audio of audios) {
-      const source = new EncodedAudioPacketSource('aac');
-      output.addAudioTrack(source, await trackMetadata(audio));
-      streams.push({source, iterator: audioPackets(audio, {start, end, signal})});
-    }
-    return await muxPackets(session, streams, {start, end, signal, onProgress, stats, metrics});
-  } finally {
-    await session.cancel();
-  }
+  return muxAvcAacSession(track, audios, {
+    fileHandle,
+    signal,
+    metrics,
+    start,
+    end,
+    onProgress,
+    stats,
+    videoIterator: videoPackets(track, {
+      start,
+      end,
+      settings,
+      normalizer,
+      plan,
+      signal,
+      stats,
+      onProcessingStart,
+      metrics,
+    }),
+  });
 }
 
 async function muxPackets(session, streams, {start, end, signal, onProgress, stats, metrics}) {
@@ -269,40 +287,29 @@ async function encodeSelection(
   tracks,
   {start, end, signal, onProgress, onProcessingStart, fileHandle, compositor, metrics},
 ) {
-  if (!tracks.some(track => track.type === 'video') || tracks.some(track => !['video', 'audio'].includes(track.type))) {
+  const videos = tracks.filter(track => track.type === 'video'),
+    audios = tracks.filter(track => track.type === 'audio');
+  if (videos.length !== 1 || tracks.length !== videos.length + audios.length) {
     throw new Error('这段录像无法精确导出，请改用原画导出。');
   }
-  if (
-    (await Promise.all(tracks.filter(track => track.type === 'audio').map(track => track.getCodec()))).some(
-      codec => codec !== 'aac',
-    )
-  ) {
+  if ((await Promise.all(audios.map(track => track.getCodec()))).some(codec => codec !== 'aac')) {
     throw new Error('精确导出需要 AAC 音频，请改用原画导出以保留声音。');
   }
-  const session = await createMediaOutput({fileHandle, signal, metrics}),
-    {output} = session;
-  try {
-    const streams = [];
-    for (const track of tracks) {
-      signal?.throwIfAborted();
-      const options = {start, end, origin: start, signal, compositor, metrics};
-      if (track.type === 'video') {
-        if (!(await track.canDecode())) throw new Error('当前浏览器无法解码这段录像，请改用原画导出或更新浏览器。');
-        const source = new EncodedVideoPacketSource('avc');
-        const settings = await readVideoEncodingSettings(track, {signal, metrics});
-        output.addVideoTrack(source, {...(await trackMetadata(track)), rotation: await track.getRotation()});
-        streams.push({source, isVideo: true, iterator: encodeVideoRange(track, {...options, settings})});
-      } else {
-        const source = new EncodedAudioPacketSource('aac');
-        output.addAudioTrack(source, await trackMetadata(track));
-        streams.push({source, iterator: audioPackets(track, options)});
-      }
-    }
-    onProcessingStart();
-    return await muxPackets(session, streams, {start, end, signal, onProgress, stats: {strategy: 'full'}, metrics});
-  } finally {
-    await session.cancel();
-  }
+  const track = videos[0];
+  if (!(await track.canDecode())) throw new Error('当前浏览器无法解码这段录像，请改用原画导出或更新浏览器。');
+  const settings = await readVideoEncodingSettings(track, {signal, metrics});
+  const videoIterator = encodeVideoRange(track, {start, end, origin: start, signal, compositor, metrics, settings});
+  onProcessingStart();
+  return muxAvcAacSession(track, audios, {
+    fileHandle,
+    signal,
+    metrics,
+    start,
+    end,
+    onProgress,
+    stats: {strategy: 'full'},
+    videoIterator,
+  });
 }
 
 export async function trimPrecise(
@@ -351,6 +358,23 @@ export async function trimPreciseTracks(
   }
 }
 
+export async function trimCopy(
+  input,
+  {start = 0, end, signal, onProgress = () => {}, onProcessingStart = () => {}, fileHandle, metrics} = {},
+) {
+  signal?.throwIfAborted();
+  end ??= await input.computeDuration();
+  return trimCopyTracks(await input.getTracks(), {
+    start,
+    end,
+    signal,
+    onProgress,
+    onProcessingStart,
+    fileHandle,
+    metrics,
+  });
+}
+
 // Copy complete GOPs so B-frame references remain decodable at both boundaries.
 // Audio uses the same origin, preserving offsets across separate DASH inputs.
 export async function trimCopyTracks(
@@ -358,57 +382,48 @@ export async function trimCopyTracks(
   {start, end, signal, onProgress = () => {}, onProcessingStart = () => {}, fileHandle, metrics},
 ) {
   signal?.throwIfAborted();
-  const track = tracks.find(item => item.type === 'video');
-  const sink = new EncodedPacketSink(track);
-  const normalizer = createAvcNormalizer(await track.getDecoderConfig());
-  const tick = 1 / (await track.getTimeResolution());
-  let first = await sink.getKeyPacket(start, verified);
-  while (first && !normalizer.isIdr(first)) {
-    signal?.throwIfAborted();
-    first = await sink.getKeyPacket(first.timestamp - tick, verified);
+  const videos = tracks.filter(item => item.type === 'video'),
+    audios = tracks.filter(item => item.type === 'audio');
+  if (
+    videos.length !== 1 ||
+    tracks.length !== videos.length + audios.length ||
+    (await videos[0].getCodec()) !== 'avc' ||
+    (await Promise.all(audios.map(track => track.getCodec()))).some(codec => codec !== 'aac')
+  ) {
+    throw new Error('这段录像无法保存为 MP4，已停止，以免丢失声音或画面。');
   }
-  first ??= await sink.getFirstKeyPacket(verified);
+  const track = videos[0];
+  const sink = new EncodedPacketSink(track);
+  const firstKey = await sink.getFirstKeyPacket(verified);
+  if (!firstKey) throw new Error('选区内没有关键帧，请调大选区或改用精确导出。');
+  const normalizer = createAvcNormalizer(await track.getDecoderConfig(), firstKey);
+  const tick = 1 / (await track.getTimeResolution());
+  const first = (await findIdrBefore(sink, normalizer, start, tick, signal)) ?? firstKey;
   if (!first || !normalizer.isIdr(first) || first.timestamp >= end)
     throw new Error('选区内没有关键帧，请调大选区或改用精确导出。');
-  let last = await sink.getKeyPacket(end, verified);
-  while (last && (last.timestamp < end - tick / 2 || !normalizer.isIdr(last))) {
-    signal?.throwIfAborted();
-    last = await sink.getNextKeyPacket(last, verified);
-  }
+  const last = await findIdrAtOrAfter(sink, normalizer, await sink.getKeyPacket(end, verified), end, tick, signal);
   // Expanding to GOP boundaries must never shrink the requested audio interval.
   // Tracks can start later or end earlier than one another. Keep their offsets.
   const origin = Math.min(start, first.timestamp);
   const limit = Math.max(end, last?.timestamp ?? (await track.computeDuration()));
-  const session = await createMediaOutput({fileHandle, signal, metrics}),
-    {output} = session;
-  try {
-    const video = new EncodedVideoPacketSource('avc');
-    output.addVideoTrack(video, {...(await trackMetadata(track)), rotation: await track.getRotation()});
-    async function* packets() {
-      for await (const packet of sink.packets(first, last ?? undefined, verified)) {
-        signal?.throwIfAborted();
-        yield {
-          packet: normalizer.normalize(packet).clone({timestamp: packet.timestamp - origin}),
-          decoderConfig: normalizer.decoderConfig,
-        };
-      }
+  async function* packets() {
+    for await (const packet of sink.packets(first, last ?? undefined, verified)) {
+      signal?.throwIfAborted();
+      yield {
+        packet: normalizer.normalize(packet).clone({timestamp: packet.timestamp - origin}),
+        decoderConfig: normalizer.decoderConfig,
+      };
     }
-    const streams = [{source: video, isVideo: true, iterator: packets()}];
-    for (const audio of tracks.filter(item => item.type === 'audio')) {
-      const source = new EncodedAudioPacketSource('aac');
-      output.addAudioTrack(source, await trackMetadata(audio));
-      streams.push({source, iterator: audioPackets(audio, {start: origin, end: limit, signal})});
-    }
-    onProcessingStart();
-    return await muxPackets(session, streams, {
-      start: origin,
-      end: limit,
-      signal,
-      onProgress,
-      metrics,
-      stats: {strategy: 'copy', message: '原画导出保留完整关键帧组，起止位置可能略有扩展'},
-    });
-  } finally {
-    await session.cancel();
   }
+  onProcessingStart();
+  return muxAvcAacSession(track, audios, {
+    fileHandle,
+    signal,
+    metrics,
+    start: origin,
+    end: limit,
+    onProgress,
+    stats: {strategy: 'copy', message: '原画导出保留完整关键帧组，起止位置可能略有扩展'},
+    videoIterator: packets(),
+  });
 }

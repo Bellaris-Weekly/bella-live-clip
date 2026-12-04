@@ -8,9 +8,9 @@ import {
   neededVariables,
   substitute,
   titleWithSong,
-  submissionSchedule,
   submissionFields,
 } from '../../../src/preview/templates.js';
+import {submissionSchedule} from '../../../src/services/schedule.js';
 
 const event = (ids, extra = {}) => ({participants: ids.map(id => ({id})), ...extra});
 

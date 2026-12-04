@@ -1,10 +1,11 @@
 import {Component} from 'preact';
+import {EXPORT_MODES} from '../domain/records.js';
 import {Icon} from './icon.jsx';
 
 const MODES = [
-  {mode: 'copy', label: '原画', title: '不重新编码，起止点对齐到关键帧'},
-  {mode: 'precise', label: '精确', title: '按所选起止点裁剪，头尾重新编码'},
-  {mode: 'danmaku', label: '弹幕', title: '按所选起止点裁剪，重新编码并压制弹幕（Beta）'},
+  {mode: 'copy', label: EXPORT_MODES.copy, title: '不重新编码，起止点对齐到关键帧'},
+  {mode: 'precise', label: EXPORT_MODES.precise, title: '按所选起止点裁剪，头尾重新编码'},
+  {mode: 'danmaku', label: EXPORT_MODES.danmaku, title: '按所选起止点裁剪，重新编码并压制弹幕（Beta）'},
 ];
 
 // Media, stills and the timeline track are driven imperatively by the player and timeline

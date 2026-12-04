@@ -45,9 +45,10 @@ function secretName(name) {
   );
 }
 
-function redactUrl(raw) {
+function redactUrl(raw, stripUrlQuery = false) {
   try {
     const url = new URL(raw);
+    if (stripUrlQuery) return `${url.origin}${url.pathname}`;
     if (url.username || url.password) {
       url.username = REDACTED;
       url.password = '';
@@ -65,14 +66,14 @@ function redactUrl(raw) {
     }
     return url.href;
   } catch {
-    return raw;
+    return stripUrlQuery ? raw.split(/[?#]/, 1)[0] : raw;
   }
 }
 
-export function redactText(value) {
+export function redactText(value, {stripUrlQuery = false} = {}) {
   return (
     value
-      .replace(/https?:\/\/[^\s<>"']+/gi, redactUrl)
+      .replace(/https?:\/\/[^\s<>"']+/gi, raw => redactUrl(raw, stripUrlQuery))
       // Whole cookie/auth header lines may contain several space-separated values.
       .replace(
         /\b((?:set-cookie|cookie|proxy-authorization|authorization)\s*[:=])\s*[^\r\n]*/gi,

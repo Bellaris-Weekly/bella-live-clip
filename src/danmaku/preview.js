@@ -1,5 +1,4 @@
 import {streamOrigin} from './clock.js';
-import {readPartClock} from '../media/replay-clock.js';
 import {createExportMetrics} from '../media/export-metrics.js';
 
 // Video keeps its native playback path. Only the transparent comment layer is
@@ -56,7 +55,6 @@ export function createDanmakuPreview({video, canvas, getFrame, onError = () => {
         modules,
         comments: null,
         blacklist: null,
-        clocks: new Map(),
         notified: false,
       };
       const owner = source;
@@ -151,31 +149,7 @@ export function createDanmakuPreview({video, canvas, getFrame, onError = () => {
     return owner.comments;
   }
   function clockFor(owner, part) {
-    const key = part.start_time;
-    if (!owner.clocks.has(key)) {
-      const clock = (async () => {
-        const finishPlaylist = owner.metrics.start('playlistLoad');
-        let groups;
-        try {
-          groups = await owner.loadGroups(owner.controller.signal, part);
-        } finally {
-          finishPlaylist();
-        }
-        const group = groups.find(group => group.part.start_time === key);
-        if (!group) throw new Error('无法读取弹幕预览对应的录像分段。');
-        const finishProbe = owner.metrics.start('originProbe');
-        try {
-          return await readPartClock(owner.request, group, owner.controller.signal);
-        } finally {
-          finishProbe();
-        }
-      })().catch(error => {
-        owner.clocks.delete(key);
-        throw error;
-      });
-      owner.clocks.set(key, clock);
-    }
-    return owner.clocks.get(key);
+    return owner.plan().partClock(part, owner.controller.signal, owner.metrics);
   }
   async function prepare(owner, frame, width, height, signal) {
     const [{metadata, reader}, clock, [, {streamClock}, {createStreamingCompositor}], emoteCache, blacklist] =

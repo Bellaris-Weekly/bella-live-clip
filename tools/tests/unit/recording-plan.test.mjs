@@ -251,3 +251,39 @@ test('canceling a part waiter preserves its shared request; leaving the recordin
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(requests, 3);
 });
+
+test('partClock and loadClocks deduplicate first-segment probes and preserve cached clocks across refresh', async () => {
+  const {Output, BufferTarget, Mp4OutputFormat, EncodedVideoPacketSource, EncodedPacket} = await import('mediabunny');
+  const {config, frame} = await import('../support/synthetic-frame.mjs');
+  const output = new Output({format: new Mp4OutputFormat({fastStart: 'fragmented'}), target: new BufferTarget()});
+  const video = new EncodedVideoPacketSource('avc');
+  output.addVideoTrack(video);
+  await output.start();
+  await video.add(new EncodedPacket(new Uint8Array(Buffer.from(frame, 'base64')), 'key', 12, 1 / 30), {
+    decoderConfig: {...config, description: new Uint8Array(Buffer.from(config.description, 'base64'))},
+  });
+  video.close();
+  await output.finalize();
+  const segmentBytes = output.target.buffer;
+
+  const calls = [];
+  const api = {
+    async request(url) {
+      calls.push(url);
+      if (url.endsWith('.m4s')) return {data: segmentBytes, url};
+      return {data: manifest, url};
+    },
+  };
+  const clockedStreams = streams.map(item => ({...item, clockComplete: true}));
+  const firstPlan = new RecordingPlan(api, clockedStreams);
+  const [c1, c2] = await Promise.all([firstPlan.partClock(0), firstPlan.partClock(clockedStreams[0])]);
+  assert.deepEqual(c1, c2);
+  assert.equal(c1.firstDecodeTime, 12);
+  assert.equal(calls.filter(url => url.endsWith('.m4s')).length, 1);
+
+  const refreshed = new RecordingPlan(api, clockedStreams, undefined, firstPlan.clocks);
+  const allClocks = await refreshed.loadClocks();
+  assert.equal(allClocks.length, 2);
+  assert.equal(allClocks[0].origin, c1.origin);
+  assert.equal(calls.filter(url => url.endsWith('.m4s')).length, 2, 'part 0 clock was reused across live refresh');
+});

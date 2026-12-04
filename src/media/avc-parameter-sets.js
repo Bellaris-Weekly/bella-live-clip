@@ -1,33 +1,18 @@
-import {avccUnits, createAvcConfiguration, joinAvcc, readAvcConfiguration, UnsupportedAvcError} from './avc-packets.js';
+import {
+  avccUnits,
+  createAvcConfiguration,
+  joinAvcc,
+  readAvcConfiguration,
+  readUe,
+  sameBytes,
+  unescapeRbsp,
+  UnsupportedAvcError,
+} from './avc-packets.js';
 
-const sameParameterSet = (a, b) => a.length === b.length && a.every((byte, index) => byte === b[index]);
 const ueLength = value => 2 * Math.floor(Math.log2(value + 1)) + 1;
 
-function unescape(unit) {
-  const data = new Uint8Array(unit.length - 1);
-  let length = 0;
-  for (let index = 1; index < unit.length; index++) {
-    if (index > 2 && unit[index] === 3 && unit[index - 1] === 0 && unit[index - 2] === 0) continue;
-    data[length++] = unit[index];
-  }
-  return data.subarray(0, length);
-}
-
-function readUe(data, start) {
-  let bit = start;
-  function next() {
-    if (bit >= data.length * 8) throw new Error('AVC 参数编号不完整。');
-    return (data[bit >> 3] >> (7 - (bit++ & 7))) & 1;
-  }
-  let zeros = 0;
-  while (!next()) if (++zeros > 31) throw new Error('AVC 参数编号超出范围。');
-  let value = 1;
-  for (let index = 0; index < zeros; index++) value = value * 2 + next();
-  return {start, end: bit, value: value - 1};
-}
-
 function parameterId(unit) {
-  const data = unescape(unit),
+  const data = unescapeRbsp(unit),
     type = unit[0] & 31;
   const field = readUe(data, type === 7 ? 24 : 0);
   if (field.value > (type === 7 ? 31 : 255)) throw new Error('AVC 参数编号超出范围。');
@@ -35,7 +20,7 @@ function parameterId(unit) {
 }
 
 function rewrite(unit, fields, parameterSet) {
-  const data = unescape(unit);
+  const data = unescapeRbsp(unit);
   let bits = data.length * 8;
   if (parameterSet) {
     // Strip only alignment zeroes, retaining rbsp_stop_one_bit. Slice trailing
@@ -101,8 +86,7 @@ export function createAvcSplicer(source, boundaries) {
     if (type !== 7 && type !== 8) continue;
     const map = type === 7 ? sps : pps,
       id = parameterId(unit);
-    if (map.has(id) && !sameParameterSet(map.get(id), unit))
-      throw new UnsupportedAvcError('原片包含冲突的 AVC 参数编号');
+    if (map.has(id) && !sameBytes(map.get(id), unit)) throw new UnsupportedAvcError('原片包含冲突的 AVC 参数编号');
     map.set(id, unit);
   }
   function allocate(map, originalId, limit, byteAligned) {
@@ -118,13 +102,13 @@ export function createAvcSplicer(source, boundaries) {
     const spsIds = new Map(),
       ppsIds = new Map();
     for (const unit of units.filter(unit => (unit[0] & 31) === 7)) {
-      const data = unescape(unit),
+      const data = unescapeRbsp(unit),
         field = readUe(data, 24),
         id = parameterId(unit);
       // Canonicalize the ID before comparing so identical head/tail parameter
       // sets share one entry even when the source already occupies encoder ID 0.
       let target = [...sps].find(([candidate, existing]) =>
-        sameParameterSet(existing, rewrite(unit, [{...field, target: candidate}], true)),
+        sameBytes(existing, rewrite(unit, [{...field, target: candidate}], true)),
       )?.[0];
       if (target === undefined) {
         target = allocate(sps, id, 31, false);
@@ -135,7 +119,7 @@ export function createAvcSplicer(source, boundaries) {
       spsIds.set(id, target);
     }
     for (const unit of units.filter(unit => (unit[0] & 31) === 8)) {
-      const data = unescape(unit),
+      const data = unescapeRbsp(unit),
         field = readUe(data, 0),
         reference = readUe(data, field.end),
         id = parameterId(unit);
@@ -152,7 +136,7 @@ export function createAvcSplicer(source, boundaries) {
         );
       let target = [...pps].find(
         ([candidate, existing]) =>
-          (ueLength(candidate) - ueLength(id)) % 8 === 0 && sameParameterSet(existing, rewritePps(candidate)),
+          (ueLength(candidate) - ueLength(id)) % 8 === 0 && sameBytes(existing, rewritePps(candidate)),
       )?.[0];
       if (target === undefined) {
         target = allocate(pps, id, 255, true);
@@ -177,7 +161,7 @@ export function createAvcSplicer(source, boundaries) {
           if ([2, 3, 4, 19, 20, 21].includes(type))
             throw new UnsupportedAvcError('边界编码使用了不支持的 AVC 图像扩展');
           if (type !== 1 && type !== 5) return unit;
-          const data = unescape(unit);
+          const data = unescapeRbsp(unit);
           const firstMb = readUe(data, 0),
             sliceType = readUe(data, firstMb.end),
             field = readUe(data, sliceType.end);

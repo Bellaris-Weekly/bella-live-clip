@@ -1,40 +1,21 @@
+import {raceAbort} from '../shared/abortable-wait.js';
+
 // Kept in step with bellaris-studio frontend/src/lib/uploadRoute.ts.
 const CONNECT_TIMEOUT_MS = 1500;
 const UPLOAD_TIMEOUT_MS = 1500;
 const PROBE_BYTES = 256 * 1024;
 const MAX_PROBE_LINES = 3;
-function probe(transport, request, timeout, signal) {
-  return new Promise((resolve, reject) => {
-    const controller = new AbortController();
-    const started = performance.now();
-    let settled = false;
-    const finish = (error, response) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      signal?.removeEventListener('abort', abort);
-      controller.abort();
-      if (error) reject(error);
-      else if (response?.status !== 200) reject(new Error('上传线路不可用'));
-      else resolve(Math.max(0.01, performance.now() - started));
-    };
-    const abort = () => finish(new DOMException('选线已取消', 'AbortError'));
-    const timer = setTimeout(() => finish(new Error('线路探测超时')), timeout);
-    signal?.addEventListener('abort', abort, {once: true});
-    if (signal?.aborted) {
-      abort();
-      return;
-    }
-    void Promise.resolve()
-      .then(() => {
-        if (controller.signal.aborted) throw new DOMException('选线已取消', 'AbortError');
-        return transport.request({...request, signal: controller.signal});
-      })
-      .then(
-        response => finish(undefined, response),
-        error => finish(error),
-      );
-  });
+async function probe(transport, request, timeout, signal) {
+  const controller = new AbortController();
+  const probeSignal = AbortSignal.any([controller.signal, AbortSignal.timeout(timeout), ...(signal ? [signal] : [])]);
+  const started = performance.now();
+  try {
+    const response = await raceAbort(transport.request({...request, signal: probeSignal}), probeSignal);
+    if (response?.status !== 200) throw new Error('上传线路不可用');
+    return Math.max(0.01, performance.now() - started);
+  } finally {
+    controller.abort();
+  }
 }
 async function pickLine(lines, transport, signal) {
   if (signal?.aborted) return null;

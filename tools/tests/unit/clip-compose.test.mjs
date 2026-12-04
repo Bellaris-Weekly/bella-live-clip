@@ -269,7 +269,7 @@ test('composer exports to OPFS while form is open, takes a cover frame inside th
   f.api.actions.start();
   await until(() => f.w.exports.length === 1 && !f.field('confirm').disabled);
   assert.equal(f.w.exports[0].precise, true);
-  assert.equal(f.w.exports[0].danmaku.adjustment, 0);
+  assert.ok(f.w.exports[0].danmaku.blacklistCache);
   assert.equal(f.files.size, 1);
   assert.deepEqual(f.captured, [{start: 2, end: 8}]);
   await until(() => f.root.querySelector('[data-cover-source]').textContent.includes('00:00:02.000'));

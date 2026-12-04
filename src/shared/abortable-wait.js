@@ -32,3 +32,45 @@ export function createAbortableWait() {
     },
   };
 }
+
+export function sleep(ms, signal) {
+  signal?.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const clean = () => signal?.removeEventListener('abort', abort);
+    const abort = () => {
+      clearTimeout(timer);
+      clean();
+      reject(signal.reason);
+    };
+    const timer = setTimeout(() => {
+      clean();
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', abort, {once: true});
+  });
+}
+
+export async function raceAbort(promise, signal, onAbort) {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    onAbort?.();
+    throw signal.reason;
+  }
+  let abort;
+  try {
+    const result = await Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        abort = () => {
+          onAbort?.();
+          reject(signal.reason);
+        };
+        signal.addEventListener('abort', abort, {once: true});
+      }),
+    ]);
+    signal.throwIfAborted();
+    return result;
+  } finally {
+    signal.removeEventListener('abort', abort);
+  }
+}

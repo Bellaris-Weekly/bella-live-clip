@@ -1,5 +1,5 @@
-import {matchSessions, scheduleMonths} from '../services/schedule.js';
 import {scheduleTitle} from '../domain/sessions.js';
+import {beijingDotDate} from '../shared/format.js';
 import {parseSchedule} from './schedule.js';
 
 export const TEXT_FIELDS = ['title', 'desc', 'source', 'dynamic'];
@@ -91,16 +91,13 @@ export function matchingTemplate(templates, event) {
 }
 
 const PLACEHOLDER = /\{(live_date|live_title|live|clipper)\}/g;
-const liveDate = seconds => {
-  const date = new Date((seconds + 8 * 3600) * 1000);
-  return `${date.getUTCFullYear()}.${date.getUTCMonth() + 1}.${date.getUTCDate()}`;
-};
 export function liveValue(event) {
-  return event ? `${liveDate(event.start)}  ${scheduleTitle(event.title)}` : '';
+  return event ? `${beijingDotDate(event.start)}  ${scheduleTitle(event.title)}` : '';
 }
 // The studio's template variables. Without a schedule event, the date (YYYY-MM-DD) and title are typed in.
 export function liveValues(event, {date = '', title = ''} = {}) {
-  if (event) return {live: liveValue(event), live_date: liveDate(event.start), live_title: scheduleTitle(event.title)};
+  if (event)
+    return {live: liveValue(event), live_date: beijingDotDate(event.start), live_title: scheduleTitle(event.title)};
   const live_date = date ? date.split('-').map(Number).join('.') : '';
   return {live: [live_date, title].filter(value => value.trim()).join('  '), live_date, live_title: title};
 }
@@ -130,50 +127,6 @@ export function titleWithSong(title, song) {
   if (title.includes('『』')) return title.replace('『』', () => `『${song}』`);
   const end = title.lastIndexOf('』') + 1;
   return end ? `${title.slice(0, end)}『${song}』${title.slice(end)}` : title;
-}
-
-export async function submissionSchedule(record, schedules, signal, now = Date.now() / 1000, records = [record]) {
-  const calendars = new Map();
-  let failed = false;
-  async function read(month) {
-    if (!calendars.has(month))
-      calendars.set(
-        month,
-        (async () => {
-          try {
-            return await schedules.calendar(month, {signal, refresh: false});
-          } catch {
-            signal.throwIfAborted();
-            failed = true;
-            return null;
-          }
-        })(),
-      );
-    return calendars.get(month);
-  }
-  // A restart, or a stream that claims the event first, lies within a day of this recording.
-  const nearby = records.filter(
-    item => Number(item.room) === Number(record.room) && Math.abs(item.start - record.start) < 86400,
-  );
-  const months = [...new Set(nearby.flatMap(item => scheduleMonths(item.start)))];
-  const loaded = await Promise.all(months.map(async month => [month, await read(month)]));
-  const session = matchSessions(nearby, new Map(loaded.filter(([, events]) => events)), now).get(record);
-  const matched = session.event;
-  const recent = new Map();
-  const month = new Date((now + 8 * 3600) * 1000);
-  month.setUTCDate(1);
-  // Walk back at most six monthly files until five started Bella events are found.
-  for (let walked = 0; recent.size < 5 && walked < 6; walked++) {
-    const events = await read(month.toISOString().slice(0, 7));
-    if (!events) break;
-    for (const event of events)
-      if (event.start <= now && event.participants.some(member => member.id === 'bella')) {
-        recent.set(event.uid || `${event.room}:${event.start}`, event);
-      }
-    month.setUTCMonth(month.getUTCMonth() - 1);
-  }
-  signal.throwIfAborted();
-  return {matched, session, recent: [...recent.values()].sort((a, b) => b.start - a.start).slice(0, 5), failed};
 }
 
 export function submissionFields(draft, values, now = Date.now()) {

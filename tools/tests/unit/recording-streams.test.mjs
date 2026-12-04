@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {measureRecordingStream, recordingStreams} from '../../../src/media/recording-streams.js';
+import {recordingStreams} from '../../../src/media/recording-streams.js';
 import {RecordingPlan} from '../../../src/media/recording-plan.js';
 import {sharePlaylists} from '../../../src/services/shared-playlists.js';
 
@@ -23,28 +23,19 @@ test('乃琳 20:53 的回放打开主体，历史场次时间和整场导出索�
   assert.equal(group.part, body);
 });
 
-test('保留正常短段和中间分段，只按需读取中间零时长的清单', async () => {
+test('裁剪首尾零时长空段，直接测量中间零时长段并剔除无效段', async () => {
   const short = part(10, 10.5),
     middle = part(20, 20),
-    last = part(21, 40);
-  const streams = await recordingStreams(record, [part(5, 5), short, middle, last, part(42, 42)], noRead);
-  assert.deepEqual(streams, [short, middle, last]);
-  const plan = new RecordingPlan(
-    {
-      request: async url => {
-        assert.notEqual(url, middle.stream);
-        return manifest(url, 1);
-      },
-    },
-    streams,
-  );
-  assert.deepEqual(
-    (await plan.load()).map(group => group.streamIndex),
-    [0, 2],
-  );
-  const measured = await measureRecordingStream(streams, 1, record, async url => manifest(url, 3));
-  assert.equal(measured.end_time, last.start_time);
-  assert.equal(measured.start_time, middle.start_time);
+    broken = part(30, 30),
+    last = part(35, 40);
+  const reads = [];
+  const streams = await recordingStreams(record, [part(5, 5), short, middle, broken, last, part(42, 42)], async url => {
+    reads.push(url);
+    if (url === broken.stream) throw new Error('HTTP 404');
+    return manifest(url, 12);
+  });
+  assert.deepEqual(reads, [middle.stream, broken.stream]);
+  assert.deepEqual(streams, [short, {...middle, end_time: broken.start_time}, last]);
 });
 
 test('直播尾段变长后加入分段列表，原来的选段保持同一索引', async () => {
@@ -54,7 +45,7 @@ test('直播尾段变长后加入分段列表，原来的选段保持同一索�
   const streams = await recordingStreams(live, [first, tail], noRead);
   assert.deepEqual(streams, [first]);
   const grown = {...tail, end_time: start + 114};
-  assert.deepEqual(await recordingStreams(live, [first, grown], noRead, undefined, streams), [first, grown]);
+  assert.deepEqual(await recordingStreams(live, [first, grown], noRead), [first, grown]);
 });
 
 test('全部为零时从可读清单恢复时长，复用播放清单且不跨场次末尾', async () => {
@@ -70,10 +61,6 @@ test('全部为零时从可读清单恢复时长，复用播放清单且不跨�
   assert.equal(streams[0].end_time, record.end);
   await new RecordingPlan(shared, streams).loadPart(0);
   assert.deepEqual(reads, [part(0, 0).stream, only.stream]);
-  assert.deepEqual(await recordingStreams(record, [part(0, 1), only], noRead, undefined, streams), [
-    part(0, 1),
-    ...streams,
-  ]);
 });
 
 test('全部无法使用时保留错误原因，取消后不会探测下一段', async () => {

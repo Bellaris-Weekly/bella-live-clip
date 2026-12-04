@@ -1,25 +1,4 @@
-import {readPartClock, utcToReplay} from '../media/replay-clock.js';
-
-// Cache only the origin, not the growing end or signed playlist address.
-export function createReplayClock(request) {
-  const cache = new Map();
-  return async (groups, signal) =>
-    Promise.all(
-      groups
-        .filter((group, i) => !i || group.part !== groups[i - 1].part)
-        .map(async group => {
-          const key = group.part.start_time;
-          if (!cache.has(key)) {
-            const pending = readPartClock(request, group, signal).catch(error => {
-              cache.delete(key);
-              throw error;
-            });
-            cache.set(key, pending);
-          }
-          return {...group.part, ...(await cache.get(key)), index: group.streamIndex};
-        }),
-    );
-}
+import {utcToReplay} from '../media/replay-clock.js';
 
 export function markSelection(at, before, after, parts) {
   if (!(before + after > 0)) throw new Error('前后余量合计须大于 0 秒');

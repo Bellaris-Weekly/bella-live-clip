@@ -19,18 +19,7 @@ const buildFixture = async (entry, plugins = []) =>
     })
   ).outputFiles[0].text;
 const appCode = await buildFixture('src/app/application.js');
-const marksCode = await buildFixture('src/preview/marks-session.js', [
-  {
-    name: 'clock-fixture',
-    setup(build) {
-      build.onResolve({filter: /^\.\/replay\.js$/}, () => ({path: 'clock', namespace: 'fixture'}));
-      build.onLoad({filter: /.*/, namespace: 'fixture'}, () => ({
-        contents: `export const createReplayClock=()=>async()=>globalThis.parts; export {markSelection} from '${process.cwd()}/src/preview/replay.js';`,
-        resolveDir: process.cwd(),
-      }));
-    },
-  },
-]);
+const marksCode = await buildFixture('src/preview/marks-session.js');
 const tick = () => new Promise(resolve => setImmediate(resolve));
 function environment() {
   const dom = new JSDOM('<!doctype html><html><body></body></html>', {
@@ -169,7 +158,6 @@ async function session(t) {
     client: f.client,
     ...f.store,
     api: {current: async () => ({room: 12000, live: true, start: 1000, title: '直播', member: '贝拉'})},
-    mediaRequest: async () => {},
     pageUrl: () => 'https://live.bilibili.com/12',
     notify: (text, options) => notices.push({text, ...options}),
     onLogout() {},
@@ -178,8 +166,7 @@ async function session(t) {
       open() {},
       record: () => record,
       ready: () => true,
-      groups: async () => [],
-      signal: () => new AbortController().signal,
+      clocks: async () => f.w.parts,
       select: value => selections.push(value),
       refresh: async () => {
         refreshes++;

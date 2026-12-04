@@ -1,21 +1,13 @@
 import {redactText} from '../shared/log-redaction.js';
 import {performanceLog} from '../shared/performance-log.js';
+import {gmFetch} from './gm-request.js';
 
 const idle = Object.freeze({stage() {}, progress() {}, observe() {}, note() {}, finish() {}, fail() {}});
 function text(value, limit) {
   if (typeof value !== 'string') return undefined;
   // Errors from media/network libraries may embed signed URLs with unknown key
   // names. Outgoing diagnostics keep their origin/path, never query credentials.
-  return redactText(value.slice(0, 65536))
-    .replace(/https?:\/\/[^\s<>"']+/gi, raw => {
-      try {
-        const url = new URL(raw);
-        return `${url.origin}${url.pathname}`;
-      } catch {
-        return raw.split(/[?#]/, 1)[0];
-      }
-    })
-    .slice(0, limit);
+  return redactText(value.slice(0, 65536), {stripUrlQuery: true}).slice(0, limit);
 }
 const number = value => (typeof value === 'number' && Number.isFinite(value) ? value : undefined);
 
@@ -103,39 +95,22 @@ function snapshot(details) {
 // The timer is ours: some script managers ignore `timeout` and never call back, which would hold a
 // sending slot forever and starve every later log.
 const POST_TIMEOUT = 10000;
-function post(request, endpoint, body) {
-  return new Promise(resolve => {
-    let handle;
-    const timer = setTimeout(() => {
-      resolve(0);
-      try {
-        handle?.abort?.();
-      } catch {
-        /* Already finished. */
-      }
-    }, POST_TIMEOUT);
-    timer.unref?.();
-    const done = status => {
-      clearTimeout(timer);
-      resolve(status);
-    };
-    try {
-      handle = request({
-        method: 'POST',
-        url: endpoint,
-        anonymous: true,
-        timeout: 8000,
-        headers: {'Content-Type': 'application/json'},
-        data: body,
-        onload: result => done(result.status),
-        onerror: () => done(0),
-        ontimeout: () => done(0),
-        onabort: () => done(null),
-      });
-    } catch {
-      done(null);
-    }
-  });
+async function post(request, endpoint, body) {
+  try {
+    const result = await gmFetch(request, {
+      method: 'POST',
+      url: endpoint,
+      headers: {'Content-Type': 'application/json'},
+      data: body,
+      timeout: POST_TIMEOUT,
+      gmTimeout: 8000,
+      onError: () => ({status: 0}),
+      onAbort: () => ({status: null}),
+    });
+    return result.status;
+  } catch (failure) {
+    return failure && typeof failure === 'object' && 'status' in failure ? failure.status : null;
+  }
 }
 
 // Whether a background log is worth one retry.

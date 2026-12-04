@@ -295,3 +295,25 @@ test('an early stream takes a later event only during it, unclaimed, unique and 
   assert.equal(placed(onAir, [event], at('22:00'))[0][1], null, 'not reached yet');
   assert.equal(placed(onAir, [event], at('22:31'))[0][1], 'gta');
 });
+
+test('concurrent calendar requests share one in-flight fetch while isolating caller cancellation', async () => {
+  let resolveFetch;
+  let calls = 0;
+  const service = new ScheduleService(
+    () =>
+      new Promise(resolve => {
+        calls++;
+        resolveFetch = resolve;
+      }),
+  );
+  const firstCaller = new AbortController();
+  const secondCaller = new AbortController();
+  const first = service.calendar('2026-06', {signal: firstCaller.signal});
+  const second = service.calendar('2026-06', {signal: secondCaller.signal});
+  assert.equal(calls, 1);
+  secondCaller.abort();
+  await assert.rejects(second, {name: 'AbortError'});
+  resolveFetch({data: calendar(event())});
+  assert.equal((await first).length, 1);
+  assert.equal(calls, 1);
+});

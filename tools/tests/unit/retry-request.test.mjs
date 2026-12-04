@@ -1,7 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequest} from '../../../src/services/bilibili.js';
-import {RequestError, requestWithRetry, waitForRetry} from '../../../src/services/retry-request.js';
+import {RequestError, requestWithRetry} from '../../../src/services/retry-request.js';
+import {sleep} from '../../../src/shared/abortable-wait.js';
 
 test('transport distinguishes transient network/HTTP errors from permanent failures', async () => {
   for (const event of ['onerror', 'ontimeout', 'onabort', 0, 408, 429, 500, 502, 503, 504, 403, 404]) {
@@ -90,7 +91,7 @@ test('cancelling backoff removes the timer and stops any later retry', async () 
   await assert.rejects(pending, error => error === controller.signal.reason);
   assert.equal(calls, 1);
   assert.throws(
-    () => waitForRetry(10000, controller.signal),
+    () => sleep(10000, controller.signal),
     error => error === controller.signal.reason,
   );
 });

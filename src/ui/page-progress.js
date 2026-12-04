@@ -1,20 +1,17 @@
+import {parseTime} from '../shared/format.js';
+
 // Listen without preventing B站's own drag/seek behavior. Its already-cropped
 // progress image is reused when available; the player can request a still otherwise.
 export function bindPageProgress({document, getPlayer, isActive}) {
   let drag = null,
     frame = null,
     finishFrame = null;
-  const timeFromLabel = text =>
-    text
-      .trim()
-      .split(':')
-      .reduce((sum, part) => sum * 60 + Number(part), 0);
   function paint() {
     frame = null;
     if (!drag || !isActive()) return;
     const image = document.querySelector('.bpx-player-progress-preview-image');
     const label = document.querySelector('.bpx-player-progress-preview-time')?.textContent ?? '';
-    const time = /^\d+(?::\d{2}){1,2}$/.test(label.trim()) ? timeFromLabel(label) : drag.time;
+    const time = /^\d+(?::\d{2}){1,2}$/.test(label.trim()) ? parseTime(label) : drag.time;
     if (image?.complete && image.naturalWidth) drag.player.previewImage(image, time);
     else drag.player.seek(drag.time);
   }

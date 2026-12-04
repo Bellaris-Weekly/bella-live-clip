@@ -1,3 +1,5 @@
+import {gmFetch} from '../services/gm-request.js';
+
 export const STUDIO = 'https://studio.bk0717.com';
 export const TOKEN_KEY = 'studio.token';
 
@@ -42,78 +44,47 @@ export function createStudioClient({get, set, request: gmRequest, now = Date.now
     signal?.throwIfAborted();
     const token = identity?.token;
     if (!token) throw new Error('请先登录');
-    return new Promise((resolve, reject) => {
-      let handle,
-        settled = false;
-      const finish = (callback, value) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        signal?.removeEventListener('abort', abort);
-        callback(value);
-      };
-      const abort = () => {
-        finish(reject, signal.reason);
-        handle?.abort();
-      };
-      const multipart = body instanceof FormData;
-      const fail = () => finish(reject, new Error('创作台连接失败，请稍后重试'));
-      // Tampermonkey's anonymous fetch transport can ignore its timeout option.
-      const timer = setTimeout(() => {
-        fail();
-        handle?.abort();
-      }, 20000);
-      signal?.addEventListener('abort', abort, {once: true});
-      try {
-        handle = gmRequest({
-          method,
-          url: `${STUDIO}/api${path}`,
-          anonymous: true,
-          timeout: 20000,
-          headers: {Authorization: `Bearer ${token}`, ...(!multipart ? {'Content-Type': 'application/json'} : {})},
-          data: multipart ? body : body === undefined ? undefined : JSON.stringify(body),
-          // Read the text and parse it here: with responseType 'json' some managers hand back neither the
-          // parsed body nor its text for error statuses, and the studio's reason (detail) was lost.
-          onload(response) {
-            if (settled) return;
-            if (response.status === 401 && identity?.token === token) logout();
-            let data = typeof response.response === 'object' ? response.response : null;
-            if (!data && response.responseText) {
-              try {
-                data = JSON.parse(response.responseText);
-              } catch {
-                /* Error below includes HTTP status. */
-              }
-            }
-            if (response.status < 200 || response.status >= 300) {
-              const detail = data?.detail;
-              // The page shows a short status; the studio's reason goes to the logs (error.diagnostic).
-              const reason =
-                typeof detail === 'string'
-                  ? detail
-                  : // FastAPI validation errors arrive as a list of field problems.
-                    detail?.message ||
-                    (Array.isArray(detail) && detail.map(item => `${item.loc?.at(-1)}: ${item.msg}`).join('；')) ||
-                    '';
-              const error = new Error(`创作台请求失败（${response.status}）`);
-              error.detail = reason;
-              error.diagnostic = {path: path.split('?')[0], detail: reason};
-              error.status = response.status;
-              // Rate limits put code and retry_after beside detail; other errors nest them inside it.
-              error.code = data?.code ?? detail?.code;
-              error.retryAfter = data?.retry_after ?? detail?.retry_after;
-              error.current = detail?.current;
-              finish(reject, error);
-            } else finish(resolve, data);
-          },
-          onerror: fail,
-          ontimeout: fail,
-          onabort: fail,
-        });
-      } catch (error) {
-        finish(reject, error);
-      }
+    const multipart = body instanceof FormData;
+    const response = await gmFetch(gmRequest, {
+      method,
+      url: `${STUDIO}/api${path}`,
+      timeout: 20000,
+      gmTimeout: 20000,
+      headers: {Authorization: `Bearer ${token}`, ...(!multipart ? {'Content-Type': 'application/json'} : {})},
+      data: multipart ? body : body === undefined ? undefined : JSON.stringify(body),
+      signal,
+      onError: () => new Error('创作台连接失败，请稍后重试'),
     });
+    if (response.status === 401 && identity?.token === token) logout();
+    let data = typeof response.response === 'object' ? response.response : null;
+    if (!data && response.responseText) {
+      try {
+        data = JSON.parse(response.responseText);
+      } catch {
+        /* Error below includes HTTP status. */
+      }
+    }
+    if (response.status < 200 || response.status >= 300) {
+      const detail = data?.detail;
+      // The page shows a short status; the studio's reason goes to the logs (error.diagnostic).
+      const reason =
+        typeof detail === 'string'
+          ? detail
+          : // FastAPI validation errors arrive as a list of field problems.
+            detail?.message ||
+            (Array.isArray(detail) && detail.map(item => `${item.loc?.at(-1)}: ${item.msg}`).join('；')) ||
+            '';
+      const error = new Error(`创作台请求失败（${response.status}）`);
+      error.detail = reason;
+      error.diagnostic = {path: path.split('?')[0], detail: reason};
+      error.status = response.status;
+      // Rate limits put code and retry_after beside detail; other errors nest them inside it.
+      error.code = data?.code ?? detail?.code;
+      error.retryAfter = data?.retry_after ?? detail?.retry_after;
+      error.current = detail?.current;
+      throw error;
+    }
+    return data;
   }
   function syncClock(force = false) {
     if (clockPending) return clockPending;

@@ -1,3 +1,4 @@
+import {createLruCache} from '../shared/lru-cache.js';
 import {measureMediaRequest} from '../shared/media-metrics.js';
 import {requestWithRetry} from '../services/retry-request.js';
 import {segmentKey} from './playlist.js';
@@ -11,7 +12,7 @@ export function createSegmentProbe(
   {signal, missingRetries = 0, metrics, pinnedKey, maxEntries = 3, onRead = () => {}, onRetry = () => {}} = {},
 ) {
   const mediaApi = {request: measureMediaRequest(api, metrics)};
-  const cache = new Map();
+  const cache = createLruCache({maxEntries, canEvict: key => key !== pinnedKey});
   return {
     cache,
     async read(segment) {
@@ -28,10 +29,6 @@ export function createSegmentProbe(
       metrics?.add('downloadedBytes', data.byteLength);
       onRead(data.byteLength, key);
       cache.set(key, data);
-      for (const old of cache.keys()) {
-        if (cache.size <= maxEntries) break;
-        if (old !== pinnedKey) cache.delete(old);
-      }
       return data;
     },
   };

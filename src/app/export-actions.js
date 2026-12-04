@@ -1,13 +1,61 @@
 import {createExportMetrics} from '../media/export-metrics.js';
 import {createTemporaryMedia, ensureTemporarySpace} from '../media/temporary-media.js';
 import {LIVE_MISSING_RETRIES} from '../services/retry-request.js';
-import {estimateSelectionBytes} from '../media/recording-estimate.js';
+import {estimateSelectionBytes, estimateSubmissionBytes} from '../media/recording-estimate.js';
 import {fileName} from '../media/file-name.js';
 import {renderExportProgress, limitProgress} from '../ui/export-progress.js';
 import {formatBytes, formatDuration} from '../shared/format.js';
 
 const NO_FILE_SAVING = '当前浏览器不支持保存文件，请使用 Chrome 或 Edge。';
 const MP4_FILE = {description: 'MP4 视频', accept: {'video/mp4': ['.mp4']}};
+
+export async function exportRecordingClip({
+  mediaApi,
+  storage,
+  plan,
+  segmentIndex,
+  record,
+  selection,
+  mode,
+  danmaku,
+  estimate,
+  temporaryOutput = false,
+  createFile,
+  onSaved,
+  onProgress,
+  signal,
+  metrics,
+}) {
+  // Local save writes the final clip to a user-picked file; studio upload keeps
+  // both the intermediate and final clip in OPFS when not burning danmaku.
+  const multiplier = temporaryOutput ? (danmaku ? 1 : 2) : danmaku ? 0 : 1;
+  if (multiplier) {
+    await ensureTemporarySpace(
+      storage,
+      estimate ? estimateSelectionBytes(estimate, record.start, selection) * multiplier : 0,
+    );
+  }
+  const finishPlaylist = metrics?.start('playlistLoad');
+  let groups;
+  try {
+    groups = await plan.loadPart(segmentIndex, signal);
+  } finally {
+    finishPlaylist?.();
+  }
+  const {exportSelection} = await import('../media/export.js');
+  return exportSelection(mediaApi, record, groups, selection, {
+    signal,
+    precise: mode !== 'copy',
+    danmaku,
+    metrics,
+    createTemporary: options => createTemporaryMedia({...options, storage}),
+    // One picked file. A selection across a stream break would need several.
+    maxFiles: 1,
+    createFile,
+    onSaved,
+    onProgress: limitProgress(onProgress),
+  });
+}
 
 // The picker must be invoked before any await. Its rejection also cancels
 // preparation that has already started, including temporary media downloads.
@@ -63,8 +111,6 @@ export function createExportActions({
 }) {
   let wholeStop = null,
     finishing = false;
-  const submissionBytes = (record, selection) =>
-    ((record.media.video.bandwidth + (record.media.audio?.bandwidth || 0)) * (selection.end - selection.start)) / 8;
   const showSaved = output => view.saved(`已保存 ${output.name} · ${formatBytes(output.bytes)}`);
 
   async function loadPlan(index, signal, metrics) {
@@ -81,7 +127,7 @@ export function createExportActions({
     const output = await exportSubmission(mediaRequest, record, selection, {
       signal,
       precise: session.exportMode() === 'precise',
-      onProgress,
+      onProgress: limitProgress(onProgress),
       metrics,
       fileHandle: {
         async createWritable(...args) {
@@ -96,27 +142,25 @@ export function createExportActions({
   }
 
   async function exportClip(record, selection, destination, {signal, onProgress, danmaku, metrics}) {
-    const estimate = session.estimate();
-    if (!danmaku)
-      await ensureTemporarySpace(storage, estimate ? estimateSelectionBytes(estimate, record.start, selection) : 0);
-    const segmentIndex = session.segmentIndex();
-    const groups = await loadPlan(segmentIndex, signal, metrics);
-    const {exportSelection} = await import('../media/export.js');
-    return await exportSelection(mediaApi, record, groups, selection, {
-      signal,
-      precise: session.exportMode() !== 'copy',
-      onProgress,
+    return exportRecordingClip({
+      mediaApi,
+      storage,
+      plan: session.plan(),
+      segmentIndex: session.segmentIndex(),
+      record,
+      selection,
+      mode: session.exportMode(),
       danmaku,
+      estimate: session.estimate(),
+      signal,
       metrics,
-      createTemporary: options => createTemporaryMedia({...options, storage}),
-      // One picked file. A selection across a stream break would need several.
-      maxFiles: 1,
+      onProgress,
+      onSaved: showSaved,
       createFile: async () => {
         const handle = await destination;
         signal.throwIfAborted();
         return {handle, name: handle.name, remove: async () => {}};
       },
-      onSaved: showSaved,
     });
   }
 
@@ -148,14 +192,11 @@ export function createExportActions({
             clearDownloads();
             status('正在导出…');
             diagnostic.stage('preparing');
-            const updateProgress = limitProgress(progress => {
+            const onProgress = progress => {
+              diagnostic.progress(progress);
               renderExportProgress(view.progress, status, progress, submission);
               if (submission && progress.estimatedBytes !== null)
                 view.estimate(`约 ${formatBytes(progress.estimatedBytes)}`);
-            });
-            const onProgress = progress => {
-              diagnostic.progress(progress);
-              updateProgress(progress);
             };
             const result = await (submission ? exportVideo : exportClip)(record, selection, destination, {
               signal,
@@ -179,7 +220,7 @@ export function createExportActions({
         selection,
         mode: session.exportMode(),
         estimatedBytes: submission
-          ? submissionBytes(record, selection)
+          ? estimateSubmissionBytes(record, selection)
           : estimate
             ? estimateSelectionBytes(estimate, record.start, selection)
             : undefined,

@@ -1,18 +1,12 @@
 import {measureMediaRequest} from '../shared/media-metrics.js';
-const MEDIA_HOST = /(^|\.)(bilivideo\.com|bilivideo\.cn|acgvideo\.com|hdslb\.com)$/;
+import {isHttpsMediaUrl} from '../shared/url.js';
+
 const RESPONSE_TIMEOUT = 15000,
   BODY_TIMEOUT = 45000,
   DISABLE_AFTER = 3,
   RETRY_DIRECT_AFTER = 60000;
 
-export function isMediaUrl(value) {
-  try {
-    const url = new URL(value);
-    return url.protocol === 'https:' && MEDIA_HOST.test(url.hostname);
-  } catch {
-    return false;
-  }
-}
+export const isMediaUrl = isHttpsMediaUrl;
 
 // Stills and fragments are many separate reads, so per-request overhead adds up.
 // Anonymous page fetches skip the userscript manager's message channel, like the

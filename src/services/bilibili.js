@@ -1,81 +1,56 @@
 import {recordFromReplay, recordFromRoom, roomFromHtml, roomFromBaseInfo} from '../domain/records.js';
-import {RequestError} from './retry-request.js';
 import {annotate} from '../shared/errors.js';
+import {gmFetch, parseBiliJson} from './gm-request.js';
+import {RequestError} from './retry-request.js';
 
 const API = 'https://api.live.bilibili.com';
+const LIVE_MESSAGES = {
+  '-101': '请先在这个浏览器中登录 B 站，再点击刷新。',
+  301: '当前账号没有该主播的回放剪辑权限。',
+  202: '这个场次已失效或暂时无法剪辑，请换一场重试。',
+};
 
 export function createRequest(gmRequest) {
-  return (url, {auth = false, type = 'text', range = null, signal, referer = 'https://live.bilibili.com/'} = {}) =>
-    new Promise((resolve, reject) => {
-      if (signal?.aborted) {
-        reject(signal.reason);
-        return;
-      }
-      if (auth && ![API, 'https://api.bilibili.com'].includes(new URL(url).origin)) {
-        reject(new Error('账号请求只能发送至 B 站直播或视频接口。'));
-        return;
-      }
-      let request;
-      const cleanup = () => {
-        clearTimeout(timer);
-        signal?.removeEventListener('abort', abort);
-      };
-      const fail = error => {
-        cleanup();
-        reject(error);
-      };
-      const abort = () => {
-        fail(signal.reason);
-        request?.abort();
-      };
-      // anonymous requests use fetch in Tampermonkey, which ignores its native timeout option.
-      const timer = setTimeout(() => {
-        fail(new RequestError('请求超时，请重试。', {retryable: true}));
-        request?.abort();
-      }, 45000);
-      signal?.addEventListener('abort', abort, {once: true});
-      const headers = {Referer: referer};
-      if (range) headers.Range = `bytes=${range.offset}-${range.offset + range.length - 1}`;
-      try {
-        request = gmRequest({
-          method: 'GET',
-          url,
-          headers,
-          anonymous: !auth,
-          responseType: type,
-          onload(response) {
-            cleanup();
-            if (response.status < 200 || response.status >= 300) {
-              reject(
-                new RequestError(`请求失败（HTTP ${response.status}），请重新加载后重试。`, {
-                  status: response.status,
-                  retryable:
-                    response.status === 0 ||
-                    response.status === 408 ||
-                    response.status === 429 ||
-                    (response.status >= 500 && response.status <= 599),
-                }),
-              );
-              return;
-            }
-            if (range && response.status !== 206) {
-              reject(new Error('视频服务器返回的数据不完整，请重试。'));
-              return;
-            }
-            resolve({
-              data: type === 'text' ? response.responseText : response.response,
-              url: response.finalUrl || url,
-              headers: response.responseHeaders,
-            });
-          },
-          onerror: () => fail(new RequestError('网络请求失败，请检查网络和脚本管理器的站点权限。', {retryable: true})),
-          onabort: () => fail(signal?.reason || new RequestError('网络连接已中断。', {retryable: true})),
-          ontimeout: () => fail(new RequestError('请求超时，请重试。', {retryable: true})),
-        });
-      } catch (error) {
-        fail(error);
-      }
+  return async (
+    url,
+    {auth = false, type = 'text', range = null, signal, referer = 'https://live.bilibili.com/'} = {},
+  ) => {
+    signal?.throwIfAborted();
+    if (auth && ![API, 'https://api.bilibili.com'].includes(new URL(url).origin)) {
+      throw new Error('账号请求只能发送至 B 站直播或视频接口。');
+    }
+    const headers = {Referer: referer};
+    if (range) headers.Range = `bytes=${range.offset}-${range.offset + range.length - 1}`;
+    const response = await gmFetch(gmRequest, {
+      url,
+      headers,
+      anonymous: !auth,
+      responseType: type,
+      timeout: 45000,
+      signal,
+      onError: () => new RequestError('网络请求失败，请检查网络和脚本管理器的站点权限。', {retryable: true}),
+      onTimeout: () => new RequestError('请求超时，请重试。', {retryable: true}),
+      onAbort: () => new RequestError('网络连接已中断。', {retryable: true}),
     });
+    if (response.status < 200 || response.status >= 300) {
+      throw new RequestError(`请求失败（HTTP ${response.status}），请重新加载后重试。`, {
+        status: response.status,
+        retryable:
+          response.status === 0 ||
+          response.status === 408 ||
+          response.status === 429 ||
+          (response.status >= 500 && response.status <= 599),
+      });
+    }
+    if (range && response.status !== 206) {
+      throw new Error('视频服务器返回的数据不完整，请重试。');
+    }
+    return {
+      data: type === 'text' ? response.responseText : response.response,
+      url: response.finalUrl || url,
+      headers: response.responseHeaders,
+    };
+  };
 }
 
 export class BiliApi {
@@ -93,27 +68,7 @@ export class BiliApi {
   }
 
   parse(text) {
-    let response;
-    try {
-      response = JSON.parse(text);
-    } catch {
-      throw annotate(new Error('B 站没有返回接口数据，请刷新页面后重试。'), {operation: 'parseJson'});
-    }
-    if (response.code !== 0) {
-      const messages = {
-        '-101': '请先在这个浏览器中登录 B 站，再点击刷新。',
-        301: '当前账号没有该主播的回放剪辑权限。',
-        202: '这个场次已失效或暂时无法剪辑，请换一场重试。',
-        '-352': 'B 站暂时限制了请求，请稍后再试。',
-        '-412': 'B 站暂时限制了请求，请稍后再试。',
-      };
-      const error = new Error(
-        messages[response.code] || `B 站返回 ${response.code}：${response.message || '请求未成功'}`,
-      );
-      error.code = response.code;
-      throw error;
-    }
-    return response.data;
+    return parseBiliJson(text, {messages: LIVE_MESSAGES});
   }
 
   async history(member, signal) {

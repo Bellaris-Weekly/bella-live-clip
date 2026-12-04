@@ -36,7 +36,7 @@ try {
       resolveDir: process.cwd(),
       contents: `
       import {Input, BlobSource, MP4} from 'mediabunny';
-      import {convertInput} from './src/media/export.js';
+      import {trimPrecise} from './src/media/smart-trim.js';
       import {createExportMetrics} from './src/media/export-metrics.js';
       import {createDanmakuPainter} from './src/danmaku/compositor.js';
       import {createDanmakuCompositor as reference} from './tools/tests/fixtures/danmaku-compositor-reference.js';
@@ -53,7 +53,7 @@ try {
         const started=performance.now();
         const metrics=createExportMetrics();
         try {
-          await convertInput(input,{start:0,end:3,compositor,metrics});
+          await trimPrecise(input,{start:0,end:3,compositor,metrics});
           const seconds=(performance.now()-started)/1000;
           return {implementation,scene,seconds,fps:90/seconds,metrics:metrics.snapshot()};
         } finally {compositor.close();input.dispose();}

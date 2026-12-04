@@ -1,5 +1,7 @@
 import {SCHEDULE_MEMBERS, hasSchedule, roomIdFromUrl} from '../domain/records.js';
 import {endOf, restartGroups, titlesAlike} from '../domain/sessions.js';
+import {raceAbort} from '../shared/abortable-wait.js';
+import {BEIJING_OFFSET, beijingMonth} from '../shared/format.js';
 
 const CALENDAR = 'https://calendar.bk0717.us.ci';
 const WINDOW = 30 * 60;
@@ -18,7 +20,7 @@ function eventStart(property, value) {
   const time = Date.UTC(+year, +month - 1, +day, +hour, +minute, +second);
   // Invalid source dates must not roll into an unrelated day's recording.
   if (new Date(time).toISOString().replace(/[-:]/g, '').slice(0, 15) !== value.slice(0, 15)) return null;
-  return time / 1000 - (utc ? 0 : 8 * 3600);
+  return time / 1000 - (utc ? 0 : BEIJING_OFFSET);
 }
 
 function parseEvent(fields) {
@@ -81,9 +83,7 @@ export function parseCalendar(text) {
 }
 
 export function scheduleMonths(start) {
-  return [
-    ...new Set([-WINDOW, WINDOW].map(offset => new Date((start + offset + 8 * 3600) * 1000).toISOString().slice(0, 7))),
-  ];
+  return [...new Set([-WINDOW, WINDOW].map(offset => beijingMonth(start + offset)))];
 }
 
 export function matchSchedule(record, events) {
@@ -161,17 +161,33 @@ export class ScheduleService {
   constructor(request) {
     this.request = request;
     this.calendars = new Map();
+    this.inflight = new Map();
   }
 
-  async calendar(month, {signal, refresh}) {
+  async calendar(month, {signal, refresh} = {}) {
     signal?.throwIfAborted();
     const cached = this.calendars.get(month);
     if (!refresh && cached && Date.now() - cached.time < CACHE_TIME) return cached.events;
-    const {data} = await this.request(`${CALENDAR}/calendar-${month}.ics`, {auth: false, signal});
-    signal?.throwIfAborted();
-    const events = parseCalendar(data);
-    this.calendars.set(month, {events, time: Date.now()});
-    return events;
+    if (!refresh && this.inflight.has(month)) return raceAbort(this.inflight.get(month), signal);
+    const pending = (async () => {
+      const {data} = await this.request(`${CALENDAR}/calendar-${month}.ics`, {auth: false, signal});
+      signal?.throwIfAborted();
+      const events = parseCalendar(data);
+      this.calendars.set(month, {events, time: Date.now()});
+      return events;
+    })();
+    if (!refresh) {
+      this.inflight.set(month, pending);
+      void pending.then(
+        () => {
+          if (this.inflight.get(month) === pending) this.inflight.delete(month);
+        },
+        () => {
+          if (this.inflight.get(month) === pending) this.inflight.delete(month);
+        },
+      );
+    }
+    return pending;
   }
 
   async enrich(records, {signal, refresh = false} = {}) {
@@ -215,4 +231,48 @@ export class ScheduleService {
       }),
     };
   }
+}
+
+export async function submissionSchedule(record, schedules, signal, now = Date.now() / 1000, records = [record]) {
+  const calendars = new Map();
+  let failed = false;
+  function read(month) {
+    if (!calendars.has(month))
+      calendars.set(
+        month,
+        (async () => {
+          try {
+            return await schedules.calendar(month, {signal, refresh: false});
+          } catch {
+            signal.throwIfAborted();
+            failed = true;
+            return null;
+          }
+        })(),
+      );
+    return calendars.get(month);
+  }
+  // A restart, or a stream that claims the event first, lies within a day of this recording.
+  const nearby = records.filter(
+    item => Number(item.room) === Number(record.room) && Math.abs(item.start - record.start) < 86400,
+  );
+  const months = [...new Set(nearby.flatMap(item => scheduleMonths(item.start)))];
+  const loaded = await Promise.all(months.map(async month => [month, await read(month)]));
+  const session = matchSessions(nearby, new Map(loaded.filter(([, events]) => events)), now).get(record);
+  const matched = session.event;
+  const recent = new Map();
+  const month = new Date((now + BEIJING_OFFSET) * 1000);
+  month.setUTCDate(1);
+  // Walk back at most six monthly files until five started Bella events are found.
+  for (let walked = 0; recent.size < 5 && walked < 6; walked++) {
+    const events = await read(month.toISOString().slice(0, 7));
+    if (!events) break;
+    for (const event of events)
+      if (event.start <= now && event.participants.some(member => member.id === 'bella')) {
+        recent.set(event.uid || `${event.room}:${event.start}`, event);
+      }
+    month.setUTCMonth(month.getUTCMonth() - 1);
+  }
+  signal.throwIfAborted();
+  return {matched, session, recent: [...recent.values()].sort((a, b) => b.start - a.start).slice(0, 5), failed};
 }

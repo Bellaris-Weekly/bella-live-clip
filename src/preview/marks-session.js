@@ -1,6 +1,6 @@
 import {batch, signal} from '@preact/signals';
 import {createPendingQueue, markTime, parseManualTime} from './marks.js';
-import {createReplayClock, markSelection} from './replay.js';
+import {markSelection} from './replay.js';
 import {utcToReplay} from '../media/replay-clock.js';
 import {bindShortcut} from '../app/shortcut-field.js';
 import {DEFAULT_SHORTCUT, matchesShortcut, normalizeShortcut} from '../ui/shortcuts.js';
@@ -21,7 +21,6 @@ export function createMarksSession({
   set,
   keys,
   api,
-  mediaRequest,
   pageUrl,
   session,
   notify,
@@ -47,7 +46,6 @@ export function createMarksSession({
     waiting = null,
     disposed = false,
     captureTimer,
-    clock = createReplayClock(mediaRequest),
     ownerKey,
     authToken = client.identity()?.token,
     authUser = client.identity()?.sub,
@@ -162,7 +160,6 @@ export function createMarksSession({
         records = [];
         parts = [];
         waiting = null;
-        clock = createReplayClock(mediaRequest);
       }
       render();
       await queue.flush();
@@ -177,7 +174,7 @@ export function createMarksSession({
       state.error.value = '';
       render();
       if (record && session.ready()) {
-        const mapped = await clock(await session.groups(), session.signal());
+        const mapped = await session.clocks();
         if (version !== authVersion || session.record()?.key !== key || !client.identity()) return;
         parts = mapped;
         render();

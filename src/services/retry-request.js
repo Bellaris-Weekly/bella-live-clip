@@ -1,3 +1,5 @@
+import {sleep} from '../shared/abortable-wait.js';
+
 // About 15 s of backoff: long enough for a fragment the platform is still writing.
 export const LIVE_MISSING_RETRIES = 4;
 
@@ -10,30 +12,13 @@ export class RequestError extends Error {
   }
 }
 
-export function waitForRetry(delay, signal) {
-  signal?.throwIfAborted();
-  return new Promise((resolve, reject) => {
-    const cleanup = () => signal?.removeEventListener('abort', abort);
-    const timer = setTimeout(() => {
-      cleanup();
-      resolve();
-    }, delay);
-    const abort = () => {
-      clearTimeout(timer);
-      cleanup();
-      reject(signal.reason);
-    };
-    signal?.addEventListener('abort', abort, {once: true});
-  });
-}
-
 // Keep transient failures inside the read, before a demuxer or writable sees them.
 // Completed segments and the open output stay alive until recovery or cancellation.
 export async function requestWithRetry(
   api,
   url,
   options = {},
-  {onRetry = () => {}, wait = waitForRetry, limit = Infinity, missingRetries = 0} = {},
+  {onRetry = () => {}, wait = sleep, limit = Infinity, missingRetries = 0} = {},
 ) {
   const {signal} = options;
   let attempt = 0;

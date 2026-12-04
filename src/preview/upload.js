@@ -1,64 +1,24 @@
+import {gmFetch} from '../services/gm-request.js';
+import {sleep as defaultSleep} from '../shared/abortable-wait.js';
+import {isUploadNodeUrl} from '../shared/url.js';
+
 // Ported from the studio UPOS/COS uploaders. Only slices of the OPFS File enter requests.
-export function delay(ms, signal) {
-  signal?.throwIfAborted();
-  return new Promise((resolve, reject) => {
-    const clean = () => signal?.removeEventListener('abort', abort);
-    const abort = () => {
-      clearTimeout(timer);
-      clean();
-      reject(signal.reason);
-    };
-    const timer = setTimeout(() => {
-      clean();
-      resolve();
-    }, ms);
-    signal?.addEventListener('abort', abort, {once: true});
-  });
-}
 
 export function createUploadTransport(gmRequest) {
   return {
     request({method, url, headers, body, signal}) {
       signal?.throwIfAborted();
-      const target = new URL(url);
-      if (target.protocol !== 'https:' || !target.hostname.endsWith('.bilivideo.com')) throw new Error('上传节点无效');
-      return new Promise((resolve, reject) => {
-        let handle,
-          settled = false;
-        const finish = (callback, value) => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          signal?.removeEventListener('abort', abort);
-          callback(value);
-        };
-        const abort = () => {
-          finish(reject, signal.reason);
-          handle?.abort();
-        };
-        const fail = () => finish(reject, new Error('上传连接中断，请重试'));
-        const timer = setTimeout(() => {
-          fail();
-          handle?.abort();
-        }, 240000);
-        signal?.addEventListener('abort', abort, {once: true});
-        try {
-          handle = gmRequest({
-            method,
-            url,
-            headers,
-            data: body,
-            anonymous: true,
-            timeout: 240000,
-            onload: response => finish(resolve, {status: response.status, text: response.responseText}),
-            onerror: fail,
-            ontimeout: fail,
-            onabort: fail,
-          });
-        } catch (error) {
-          finish(reject, error);
-        }
-      });
+      if (!isUploadNodeUrl(url)) throw new Error('上传节点无效');
+      return gmFetch(gmRequest, {
+        method,
+        url,
+        headers,
+        data: body,
+        timeout: 240000,
+        gmTimeout: 240000,
+        signal,
+        onError: () => new Error('上传连接中断，请重试'),
+      }).then(response => ({status: response.status, text: response.responseText}));
     },
   };
 }
@@ -97,7 +57,7 @@ async function pool(count, channel, options, task) {
               signal.throwIfAborted();
               adjust(false);
               if (attempt === 2) throw error;
-              await (options.sleep || delay)((channel === 'upos' ? 2000 : 1000) * 2 ** attempt, signal);
+              await (options.sleep || defaultSleep)((channel === 'upos' ? 2000 : 1000) * 2 ** attempt, signal);
             }
           }
         })()
@@ -189,7 +149,7 @@ export async function putCosPart(url, blob, signal) {
   if (!response.ok) throw new Error(`上传分片失败（${response.status}）`);
 }
 
-export function createClipUpload({client, transport, put = putCosPart, sleep = delay}) {
+export function createClipUpload({client, transport, put = putCosPart, sleep = defaultSleep}) {
   let direct,
     cos,
     directComplete = false;

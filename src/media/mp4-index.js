@@ -1,4 +1,22 @@
-import {BufferSource, Input, MP4} from 'mediabunny';
+import {BlobSource, BufferSource, Input, MP4} from 'mediabunny';
+import {firstVideoDecodeTime, partOrigin} from './replay-clock.js';
+
+export async function probeGroupClock(group, readSegment, signal) {
+  const [first, init] = await Promise.all([
+    readSegment(group.firstSegment),
+    group.firstMap ? readSegment(group.firstMap) : null,
+  ]);
+  signal?.throwIfAborted();
+  const probe = new Input({source: new BlobSource(new Blob(init ? [init, first] : [first])), formats: [MP4]});
+  try {
+    const track = await probe.getPrimaryVideoTrack();
+    if (!track) throw new Error('首分片没有视频轨，无法对齐弹幕。');
+    const firstDecodeTime = firstVideoDecodeTime(first, track.id, await track.getTimeResolution());
+    return {firstDecodeTime, origin: partOrigin(group.part, firstDecodeTime)};
+  } finally {
+    probe.dispose();
+  }
+}
 
 // DASH exposes SIDX, whereas the pinned demuxer seeks through TFRA. Append an
 // in-memory MFRA view of that index; original media bytes and offsets never move.

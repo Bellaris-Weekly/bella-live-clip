@@ -1,7 +1,15 @@
 import {normalizeSubmission, parseSubmissionUrl, submissionPart} from '../domain/submission.js';
+import {annotate} from '../shared/errors.js';
+import {parseBiliJson} from './gm-request.js';
 import {requestWithRetry} from './retry-request.js';
 
 const API = 'https://api.bilibili.com';
+const VIDEO_MESSAGES = {
+  '-101': '请先登录 B 站后重新加载视频。',
+  '-404': '这个视频不存在或已被删除。',
+  '-403': '当前账号没有这个视频的播放权限。',
+  '-10403': '当前账号没有这个视频的播放权限。',
+};
 // Opening a video is interactive: fail visibly instead of retrying forever.
 const LOAD_RETRIES = 2;
 const MIXIN = [
@@ -62,31 +70,22 @@ export function signWbi(params, images, now = Date.now()) {
 
 export function createSubmissionService(request) {
   async function get(path, params, options, allowGuestKeys = false) {
-    const {data: text} = await requestWithRetry({request}, `${API}${path}?${params}`, options, {
-      onRetry: options.onRetry,
-      limit: LOAD_RETRIES,
-    });
-    options.signal?.throwIfAborted();
-    let result;
     try {
-      result = JSON.parse(text);
-    } catch {
-      throw new Error('B 站未返回视频接口数据，请刷新页面后重试。');
+      const {data: text} = await requestWithRetry({request}, `${API}${path}?${params}`, options, {
+        onRetry: options.onRetry,
+        limit: LOAD_RETRIES,
+      });
+      options.signal?.throwIfAborted();
+      return parseBiliJson(text, {
+        messages: VIDEO_MESSAGES,
+        label: '视频接口',
+        parseMessage: 'B 站未返回视频接口数据，请刷新页面后重试。',
+        emptyMessage: '视频接口未返回内容，请重新加载。',
+        allowGuest: allowGuestKeys ? result => Boolean(result.data?.wbi_img) : null,
+      });
+    } catch (error) {
+      throw annotate(error, {endpoint: path, auth: true});
     }
-    if (allowGuestKeys && result.data?.wbi_img) return result.data;
-    if (result.code !== 0) {
-      const messages = {
-        '-101': '请先登录 B 站后重新加载视频。',
-        '-404': '这个视频不存在或已被删除。',
-        '-403': '当前账号没有这个视频的播放权限。',
-        '-10403': '当前账号没有这个视频的播放权限。',
-        '-352': 'B 站暂时限制了请求，请稍后再试。',
-        '-412': 'B 站暂时限制了请求，请稍后再试。',
-      };
-      throw new Error(messages[result.code] || `视频接口返回 ${result.code}：${result.message || '请求未成功'}`);
-    }
-    if (!result.data) throw new Error('视频接口未返回内容，请重新加载。');
-    return result.data;
   }
   return {
     async load(url, {signal, onRetry} = {}) {

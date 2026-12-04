@@ -30,8 +30,7 @@ import {bindPageProgress} from '../ui/page-progress.js';
 import {parseSubmissionUrl} from '../domain/submission.js';
 import {createSubmissionPlayer} from '../media/submission-player.js';
 import {RecordingPlan} from '../media/recording-plan.js';
-import {measureRecordingStream, recordingStreams} from '../media/recording-streams.js';
-import {locateSegment} from '../media/playlist.js';
+import {recordingStreams} from '../media/recording-streams.js';
 import {createPlayer} from '../media/preview-player.js';
 import {createDanmakuPreview} from '../danmaku/preview.js';
 import {createPlayback, bindVideoControls} from '../media/playback.js';
@@ -55,6 +54,7 @@ export function createApp({
   pageUrl = () => location.href,
   saveFilePicker = typeof window.showSaveFilePicker === 'function' ? window.showSaveFilePicker.bind(window) : null,
   storage = globalThis.navigator?.storage,
+  gmRequest = options => GM_xmlhttpRequest(options),
 }) {
   const preview = typeof __PREVIEW__ !== 'undefined' && __PREVIEW__;
   const host = document.createElement('div');
@@ -166,14 +166,7 @@ export function createApp({
       updateExportSummary();
     },
     selectSegment: index => {
-      if (index === segmentIndex) return;
-      if (segments[index].end > segments[index].start) return selectSegment(index);
-      void job(async signal => {
-        const parts = [...recordStreams];
-        parts[index] = await measureRecordingStream(parts, index, record, playlists.request, signal);
-        applyStreams(parts);
-        if (segments[index].end > segments[index].start) selectSegment(index);
-      });
+      if (index !== segmentIndex) selectSegment(index);
     },
     togglePlayback: () => activePlayback()?.toggle(),
     playSelection: () => player.playSelection(),
@@ -303,7 +296,7 @@ export function createApp({
     request: playlists.request,
     async clips(owner, start, end, signal) {
       const parts = await api.clips(owner, start, end, signal);
-      return recordingStreams(owner, parts, playlists.request, signal, recordStreams);
+      return recordingStreams(owner, parts, playlists.request, signal);
     },
   };
   const blacklistCache = {
@@ -336,13 +329,7 @@ export function createApp({
     request: mediaApi.request,
     metadataRequest: submissionRequest,
     createStoryboard: ({submission}) => storyboardFor(submission),
-    locate: async (time, signal) => {
-      const plan = recordingPlan;
-      if (!plan) return null;
-      const at = record.start + time;
-      const index = plan.streams.findIndex(part => at >= part.start_time && at < part.end_time);
-      return index < 0 ? null : locateSegment(await plan.loadPart(index, signal), at);
-    },
+    locate: (time, signal) => recordingPlan?.locate(record.start, time, signal) ?? null,
   });
   let scrubReturnTime = null,
     wholeBeforeScrub = false;
@@ -518,20 +505,21 @@ export function createApp({
     if (!next) return;
     if (!next.changed) {
       recordStreams = next.streams;
-      recordingPlan = new RecordingPlan(mediaApi, recordStreams, recordingController.signal);
+      recordingPlan = new RecordingPlan(mediaApi, recordStreams, recordingController.signal, recordingPlan?.clocks);
       return;
     }
     for (const [i, part] of next.streams.entries()) {
       const old = recordStreams[i];
       if (old?.stream === part.stream && part.end_time > old.end_time) playlists.invalidate(part.stream);
     }
-    const previousEstimate = estimate;
+    const previousEstimate = estimate,
+      previousClocks = recordingPlan?.clocks;
     recordingController?.abort();
     recordingController = new AbortController();
     recordStreams = next.streams;
     playbackTotal = next.total;
     segments = segmentBounds(record, recordStreams, playbackTotal);
-    recordingPlan = new RecordingPlan(mediaApi, recordStreams, recordingController.signal);
+    recordingPlan = new RecordingPlan(mediaApi, recordStreams, recordingController.signal, previousClocks);
     estimate = null;
     estimateState = 'loading';
     thumbnails.setStreams(recordStreams);
@@ -732,14 +720,7 @@ export function createApp({
     danmakuPreview.setSource({
       record,
       part: record.live ? streams.at(-1) : streams[0],
-      loadGroups: (signal, part) => {
-        const plan = recordingPlan;
-        return plan.loadPart(
-          plan.streams.findIndex(item => item.start_time === part.start_time),
-          signal,
-        );
-      },
-      request: mediaApi.request,
+      plan: () => recordingPlan,
       blacklistCache,
     });
     // Warm only the current part alongside the player. Full-recording work
@@ -973,7 +954,7 @@ export function createApp({
       estimate: () => estimate,
       exportMode,
       danmaku: () =>
-        !isSubmission() && !store.whole.value && exportMode() === 'danmaku' ? {adjustment: 0, blacklistCache} : null,
+        !isSubmission() && !store.whole.value && exportMode() === 'danmaku' ? {blacklistCache} : undefined,
       segments: () => segments,
       segmentIndex: () => segmentIndex,
       total: () => playbackTotal,
@@ -1055,10 +1036,11 @@ export function createApp({
       diagnostics,
       pageUrl: readPageUrl,
       client: studio,
-      gmRequest: options => GM_xmlhttpRequest(options),
+      gmRequest,
       mediaApi,
       storage,
       schedules,
+      blacklistCache,
       session: {
         ready: () => allowed() && ready && !controller && !isSubmission(),
         pause: () => player?.pause(),
@@ -1084,7 +1066,6 @@ export function createApp({
       set,
       keys: storageKeys,
       api,
-      mediaRequest,
       pageUrl: readPageUrl,
       notify: (text, options) => toast(store, text, options),
       report: (error, details) => diagnostics.begin('mark_sync', {pageUrl: readPageUrl(), ...details}).fail(error),
@@ -1103,8 +1084,7 @@ export function createApp({
         record: () => record,
         ready: () => ready && !controller,
         view: () => timeline.getView(),
-        groups: () => recordingPlan.load(),
-        signal: () => recordingController.signal,
+        clocks: () => recordingPlan.loadClocks(),
         refresh: async () => {
           if (!ready || controller || !record?.live) return;
           await updater.refresh(record, recordingController.signal);

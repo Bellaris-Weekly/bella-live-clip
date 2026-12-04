@@ -1,6 +1,7 @@
-import {loadHls, makeHlsLoader} from './preview-player.js';
-import {createThumbnailSource} from '../services/thumbnail-source.js';
+import {raceAbort} from '../shared/abortable-wait.js';
 import {drawFitted} from '../shared/fit.js';
+import {createThumbnailSource} from '../services/thumbnail-source.js';
+import {loadHls, makeHlsLoader} from './preview-player.js';
 
 export function thumbnailSamples(record, streams, view, count = 6) {
   return Array.from({length: count}, (_, i) => {
@@ -158,21 +159,6 @@ export function createThumbnails({
       return null;
     }
   }
-  async function afterFirstFrame(signal) {
-    let abort;
-    try {
-      await Promise.race([
-        decoding,
-        new Promise((_, reject) => {
-          abort = () => reject(signal.reason);
-          signal.addEventListener('abort', abort, {once: true});
-        }),
-      ]);
-    } finally {
-      signal.removeEventListener('abort', abort);
-    }
-    signal.throwIfAborted();
-  }
   // A fragment's opening is cheap enough to fetch alongside the main picture.
   // Starting a second player is not, so that waits for the first frame.
   async function decode(reader, sample, signal) {
@@ -181,7 +167,7 @@ export function createThumbnails({
       if (canvas) return canvas;
     }
     if (sample.fragmentOnly) throw new Error('这个位置无法快速生成预览图。');
-    await afterFirstFrame(signal);
+    await raceAbort(decoding, signal);
     return readFrame(reader, sample, signal);
   }
   // A drag decodes the position under the pointer. Newer positions replace older

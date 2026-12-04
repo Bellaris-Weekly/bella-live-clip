@@ -26,3 +26,48 @@ export async function mapConcurrent(items, concurrency, task, signal) {
     signal?.removeEventListener('abort', abort);
   }
 }
+
+export function createLimiter(concurrency) {
+  let active = 0;
+  const queue = [];
+  const next = () => {
+    while (active < concurrency && queue.length) {
+      active++;
+      const {task, resolve, reject} = queue.shift();
+      let result;
+      try {
+        result = Promise.resolve(task());
+      } catch (error) {
+        result = Promise.reject(error);
+      }
+      const done = () => {
+        active--;
+        next();
+      };
+      result.then(
+        value => {
+          done();
+          resolve(value);
+        },
+        error => {
+          done();
+          reject(error);
+        },
+      );
+    }
+  };
+  return {
+    run(task) {
+      return new Promise((resolve, reject) => {
+        queue.push({task, resolve, reject});
+        next();
+      });
+    },
+    clear(reason) {
+      while (queue.length) queue.shift().reject(reason);
+    },
+    get pending() {
+      return active + queue.length;
+    },
+  };
+}

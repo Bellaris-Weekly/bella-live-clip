@@ -1,10 +1,11 @@
 import {BlobSource, Input, MP4, MPEG_TS} from 'mediabunny';
-import {convertInput} from '../../../src/media/export.js';
+import {trimCopy, trimPrecise} from '../../../src/media/smart-trim.js';
 
 export async function convertMp4(blob, options = {}) {
   const input = new Input({source: new BlobSource(blob), formats: [MP4, MPEG_TS]});
   try {
-    return await convertInput(input, options);
+    const trim = options.precise || options.compositor ? trimPrecise : trimCopy;
+    return await trim(input, options);
   } finally {
     input.dispose();
   }

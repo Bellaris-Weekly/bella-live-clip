@@ -1,20 +1,21 @@
 import {signal} from '@preact/signals';
-import {createClipUpload, createUploadTransport, pickLine} from './upload.js';
-import {createSubmissionJob} from './submission.js';
-import {liveValue, submissionSchedule} from './templates.js';
-import {createTemplateForm} from './template-form.js';
-import {createCover, isDark, readImage} from './cover.js';
-import {createTemporaryMedia, ensureTemporarySpace} from '../media/temporary-media.js';
+import {exportRecordingClip} from '../app/export-actions.js';
+import {EXPORT_MODES} from '../domain/records.js';
 import {createExportMetrics} from '../media/export-metrics.js';
-import {RecordingPlan} from '../media/recording-plan.js';
-import {estimateSelectionBytes} from '../media/recording-estimate.js';
 import {fileName} from '../media/file-name.js';
-import {limitProgress} from '../ui/export-progress.js';
-import {formatTimeRange} from '../shared/format.js';
+import {RecordingPlan} from '../media/recording-plan.js';
+import {createTemporaryMedia} from '../media/temporary-media.js';
+import {submissionSchedule} from '../services/schedule.js';
+import {beijingSchedule, formatTimeRange} from '../shared/format.js';
 import {isEditing} from '../ui/shortcuts.js';
+import {createCover, isDark, readImage} from './cover.js';
+import {createSubmissionJob} from './submission.js';
+import {createTemplateForm} from './template-form.js';
+import {liveValue} from './templates.js';
+import {createClipUpload, createUploadTransport, pickLine} from './upload.js';
 
 const SAME_LIVE_SLACK = 6 * 3600;
-const beijingTime = seconds => new Date((seconds + 8 * 3600) * 1000).toISOString().slice(0, 16).replace('T', ' ');
+const beijingTime = seconds => beijingSchedule(seconds).replace('T', ' ');
 // Include unsent records: filtering by BV alone silently redirects songs to an older archive. A live
 // matched in the schedule is recognised by its {live}; otherwise only archives sent while it was
 // recorded or soon after count, so a later live's collection is never offered for an older recording.
@@ -56,6 +57,10 @@ export function createComposer({
   set,
   schedules,
   session,
+  blacklistCache = {
+    read: () => get('danmaku.blacklistCache', null),
+    write: value => set('danmaku.blacklistCache', value),
+  },
   diagnostics = quiet,
   pageUrl = () => location.href,
 }) {
@@ -64,19 +69,14 @@ export function createComposer({
   const templateForm = createTemplateForm(host('composeForm'));
   const transport = createUploadTransport(gmRequest);
   const cover = createCover({get, set});
-  const blacklistCache = {
-    read: () => get('danmaku.blacklistCache', null),
-    write: value => set('danmaku.blacklistCache', value),
-  };
   let current,
     selectedMark,
     pickedFrame = null,
     switching = false;
   const active = () => current && !current.cancelled && !current.job?.state().done && !current.job?.state().cancelled;
-  const MODES = {copy: '原画', precise: '精确', danmaku: '弹幕'};
   const seconds = selection => Math.round(selection.end - selection.start);
   const describe = snapshot =>
-    `${formatTimeRange(snapshot.selection.start, snapshot.selection.end, '–')} · ${seconds(snapshot.selection)} 秒 · ${MODES[snapshot.mode]}`;
+    `${formatTimeRange(snapshot.selection.start, snapshot.selection.end, '–')} · ${seconds(snapshot.selection)} 秒 · ${EXPORT_MODES[snapshot.mode]}`;
   // What the export depends on: a different one means the running export is of another clip.
   const clipKey = snapshot =>
     [
@@ -293,35 +293,36 @@ export function createComposer({
               const metrics = createExportMetrics({observeLongTasks: true});
               own.log.observe(metrics);
               try {
-                await ensureTemporarySpace(
-                  storage,
-                  own.estimate ? estimateSelectionBytes(own.estimate, own.record.start, own.selection) * 2 : 0,
-                );
                 const plan = new RecordingPlan(mediaApi, own.streams, signal);
-                const groups = await plan.loadPart(own.segmentIndex, signal);
                 temporary = await createTemporaryMedia({storage, signal});
-                const {exportSelection, readExportDimensions} = await import('../media/export.js');
-                await exportSelection(mediaApi, own.record, groups, own.selection, {
+                await exportRecordingClip({
+                  mediaApi,
+                  storage,
+                  plan,
+                  segmentIndex: own.segmentIndex,
+                  record: own.record,
+                  selection: own.selection,
+                  mode: own.mode,
+                  danmaku: own.mode === 'danmaku' ? {blacklistCache} : undefined,
+                  estimate: own.estimate,
+                  temporaryOutput: true,
                   signal,
-                  precise: own.mode !== 'copy',
-                  danmaku: own.mode === 'danmaku' ? {adjustment: 0, blacklistCache} : null,
                   metrics,
-                  createTemporary: options => createTemporaryMedia({...options, storage}),
-                  maxFiles: 1,
                   createFile: async () => ({
                     handle: temporary.handle,
                     name: fileName(own.record, own.selection.start, own.selection.end),
                     remove: async () => {},
                   }),
-                  onProgress: limitProgress(progress => {
+                  onProgress(progress) {
                     own.export = progress.progress;
                     own.stage = progress.message || '正在导出';
                     own.log.progress({...progress, phase: 'exporting'});
                     render(own);
-                  }),
+                  },
                 });
                 signal.throwIfAborted();
                 const file = await temporary.handle.getFile();
+                const {readExportDimensions} = await import('../media/export.js');
                 // A diagnostic read failure must not interrupt an otherwise valid upload.
                 const dimensions = await readExportDimensions(file).catch(() => ({}));
                 signal.throwIfAborted();

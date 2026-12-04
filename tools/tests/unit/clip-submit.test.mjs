@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {uploadFile, createClipUpload, createUploadTransport, delay} from '../../../src/preview/upload.js';
+import {uploadFile, createClipUpload, createUploadTransport} from '../../../src/preview/upload.js';
+import {sleep} from '../../../src/shared/abortable-wait.js';
 import {createSubmissionJob} from '../../../src/preview/submission.js';
 import {OUTPUTS, createCover, cropRect, drawCover, initialCover, layerOf} from '../../../src/preview/cover.js';
 import {createStudioClient} from '../../../src/preview/studio.js';
@@ -453,7 +454,7 @@ test('studio client supports multipart Bearer cover upload, cancellation and ver
   await assert.rejects(verification, error => error.code === 'rate_limited' && error.retryAfter === 60);
   const wait = new AbortController();
   wait.abort();
-  assert.throws(() => delay(100, wait.signal), {name: 'AbortError'});
+  assert.throws(() => sleep(100, wait.signal), {name: 'AbortError'});
 });
 
 test('queued upload tickets wait for the server cooldown; retry after lost completion reuses direct ticket even without a probed line', async () => {

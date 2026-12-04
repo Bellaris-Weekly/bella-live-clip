@@ -1,5 +1,7 @@
-import {createSubmissionStoryboard} from './submission-storyboard.js';
+import {raceAbort} from '../shared/abortable-wait.js';
 import {drawFitted} from '../shared/fit.js';
+import {createLruCache} from '../shared/lru-cache.js';
+import {createSubmissionStoryboard} from './submission-storyboard.js';
 
 const CACHE_LIMIT = 300,
   // A drag shows the nearest known picture rather than nothing.
@@ -19,13 +21,19 @@ export function createThumbnailSource({
   maxStills = CACHE_LIMIT,
   maxStillBytes = 8 * 1024 * 1024,
 }) {
-  const cache = new Map(),
+  const cache = createLruCache({maxEntries: CACHE_LIMIT}),
     pending = new Map(),
     stills = [],
-    recentStills = new Map(),
+    recentStills = createLruCache({
+      maxEntries: maxStills,
+      maxBytes: maxStillBytes,
+      onEvict: (_, old) => {
+        stills.splice(firstAtOrAfter(old.time), 1);
+        URL.revokeObjectURL(old.url);
+      },
+    }),
     publishing = new Set(),
     lifetime = new AbortController();
-  let stillBytes = 0;
   const storyboard =
     record.kind === 'submission'
       ? createStoryboard({submission: record, metadataRequest, mediaRequest: request})
@@ -44,33 +52,17 @@ export function createThumbnailSource({
     if (!source?.getContext) return source;
     return canvasFor((context, ...rect) => context.drawImage(source, ...rect), source.width, source.height);
   }
-  function remember(id, canvas) {
-    cache.delete(id);
-    cache.set(id, canvas);
-    if (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value);
-  }
   async function limited(signal, action) {
     signal.throwIfAborted();
     lifetime.signal.throwIfAborted();
-    const own = new AbortController(),
-      abort = () => own.abort(signal.reason),
-      dispose = () => own.abort(lifetime.signal.reason);
-    signal.addEventListener('abort', abort, {once: true});
-    lifetime.signal.addEventListener('abort', dispose, {once: true});
+    const own = new AbortController();
     const timer = setTimeout(() => own.abort(new Error('预览图请求超时')), timeout);
+    const waiting = AbortSignal.any([signal, lifetime.signal, own.signal]);
     try {
       // Bound waits even if the underlying transport delivers cancellation late.
-      return await Promise.race([
-        action(own.signal),
-        new Promise((_, reject) => {
-          if (own.signal.aborted) reject(own.signal.reason);
-          else own.signal.addEventListener('abort', () => reject(own.signal.reason), {once: true});
-        }),
-      ]);
+      return await raceAbort(action(waiting), waiting);
     } finally {
       clearTimeout(timer);
-      signal.removeEventListener('abort', abort);
-      lifetime.signal.removeEventListener('abort', dispose);
     }
   }
   function firstAtOrAfter(time) {
@@ -83,28 +75,10 @@ export function createThumbnailSource({
     }
     return low;
   }
-  function touch(still) {
-    recentStills.delete(still.time);
-    recentStills.set(still.time, still);
-  }
-  function trimStills() {
-    while (recentStills.size > maxStills || stillBytes > maxStillBytes) {
-      const old = recentStills.values().next().value;
-      recentStills.delete(old.time);
-      stills.splice(firstAtOrAfter(old.time), 1);
-      stillBytes -= old.bytes;
-      URL.revokeObjectURL(old.url);
-    }
-  }
   // JPEG URLs have a separate bounded LRU: retaining the canvas is not needed
   // to show a drag still, and retaining its URL must not bypass the byte cap.
   function publish(time, canvas) {
-    if (storyboard || !canvas?.toBlob) return;
-    const existing = recentStills.get(time);
-    if (existing) {
-      touch(existing);
-      return;
-    }
+    if (storyboard || !canvas?.toBlob || recentStills.get(time)) return;
     if (publishing.has(time) || maxStills <= 0) return;
     publishing.add(time);
     try {
@@ -115,9 +89,7 @@ export function createThumbnailSource({
           if (!blob || lifetime.signal.aborted || stills[index]?.time === time || blob.size > maxStillBytes) return;
           const still = {time, url: URL.createObjectURL(blob), bytes: blob.size};
           stills.splice(index, 0, still);
-          touch(still);
-          stillBytes += still.bytes;
-          trimStills();
+          recentStills.set(time, still, still.bytes);
           onFrames();
         },
         'image/jpeg',
@@ -134,7 +106,7 @@ export function createThumbnailSource({
       after = stills[index];
     const nearest = !after || (before && time - before.time <= after.time - time) ? before : after;
     if (!nearest || Math.abs(nearest.time - time) > NEAREST_WITHIN) return null;
-    touch(nearest);
+    recentStills.get(nearest.time);
     return nearest.url;
   }
   async function load(sample, signal) {
@@ -156,7 +128,7 @@ export function createThumbnailSource({
     }
     signal.throwIfAborted();
     lifetime.signal.throwIfAborted();
-    remember(key(sample), canvas);
+    cache.set(key(sample), canvas);
     publish(sample.time, canvas);
     return canvas;
   }
@@ -166,7 +138,6 @@ export function createThumbnailSource({
     const id = key(sample),
       cached = cache.get(id);
     if (cached) {
-      remember(id, cached);
       publish(sample.time, cached);
       return copy(cached);
     }
@@ -184,8 +155,7 @@ export function createThumbnailSource({
     }
     own.readers++;
     const waiting = AbortSignal.any([signal, lifetime.signal]);
-    let abort,
-      detached = false;
+    let detached = false;
     const detach = () => {
       if (detached) return;
       detached = true;
@@ -195,21 +165,8 @@ export function createThumbnailSource({
       }
     };
     try {
-      const canvas = await Promise.race([
-        own.promise,
-        new Promise((_, reject) => {
-          abort = () => {
-            detach();
-            reject(waiting.reason);
-          };
-          if (waiting.aborted) abort();
-          else waiting.addEventListener('abort', abort, {once: true});
-        }),
-      ]);
-      waiting.throwIfAborted();
-      return copy(canvas);
+      return copy(await raceAbort(own.promise, waiting, detach));
     } finally {
-      waiting.removeEventListener('abort', abort);
       detach();
     }
   }
@@ -225,7 +182,6 @@ export function createThumbnailSource({
       for (const {url} of stills.splice(0)) URL.revokeObjectURL(url);
       recentStills.clear();
       publishing.clear();
-      stillBytes = 0;
     },
   };
 }

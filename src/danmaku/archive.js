@@ -1,6 +1,7 @@
+import {sleep} from '../shared/abortable-wait.js';
 import {annotate} from '../shared/errors.js';
+import {createLruCache} from '../shared/lru-cache.js';
 import {commentTime, PLAYBACK_LATENCY} from './clock.js';
-import {waitForRetry} from '../services/retry-request.js';
 
 export const ARCHIVE_BASE = 'https://data.bellaris.fans/';
 const MAX_FILE_BYTES = 32 * 1024 * 1024;
@@ -199,7 +200,7 @@ export function createCommentReader(
     createTemporary,
     metrics,
     now = Date.now,
-    wait = waitForRetry,
+    wait = sleep,
     onWait,
     waitForCoverage = true,
     maxArchiveBytes = Infinity,
@@ -212,9 +213,8 @@ export function createCommentReader(
   void archive.catch(() => {});
   const opened = new Map(),
     temporary = [],
-    cache = new Map();
-  let cachedBytes = 0,
-    closed = false,
+    cache = createLruCache({maxBytes: 16 * 1024 * 1024});
+  let closed = false,
     generation = 0,
     indexChecked = now(),
     reading = Promise.resolve();
@@ -349,10 +349,8 @@ export function createCommentReader(
     clearGroups(entry);
   }
   function clearGroups(entry) {
-    for (const [key, value] of cache) {
-      if (!key.startsWith(`${entry.id}:`)) continue;
-      cachedBytes -= value.size;
-      cache.delete(key);
+    for (const key of cache.keys()) {
+      if (key.startsWith(`${entry.id}:`)) cache.delete(key);
     }
   }
   async function refresh(index, initial, entry, to, demandOptions) {
@@ -418,50 +416,29 @@ export function createCommentReader(
     return entry;
   }
   function readGroup(key, size, load) {
-    if (cache.has(key)) {
-      const entry = cache.get(key);
-      cache.delete(key);
-      cache.set(key, entry);
-      return entry.promise;
-    }
+    const cached = cache.get(key);
+    if (cached) return cached.promise;
     const entry = {size: Math.max(1024, size), promise: null};
-    const trim = () => {
-      while (cachedBytes > 16 * 1024 * 1024 && cache.size) {
-        const oldest = cache.keys().next().value;
-        cachedBytes -= cache.get(oldest).size;
-        cache.delete(oldest);
-      }
-    };
-    const remove = () => {
-      if (cache.get(key) === entry) {
-        cachedBytes -= entry.size;
-        cache.delete(key);
-      }
-    };
     entry.promise = Promise.resolve()
       .then(load)
       .then(
         values => {
-          if (cache.get(key) === entry) {
-            cachedBytes -= entry.size;
+          if (cache.peek(key) === entry) {
             entry.size = Math.max(
               entry.size,
               values.reduce((bytes, row) => bytes + String(row.text).length * 2 + 128, 0),
             );
-            cachedBytes += entry.size;
-            trim();
+            cache.resize(key, entry.size);
           }
           return values;
         },
         error => {
-          remove();
+          if (cache.peek(key) === entry) cache.delete(key);
           throw error;
         },
       );
     void entry.promise.catch(() => {});
-    cache.set(key, entry);
-    cachedBytes += entry.size;
-    trim();
+    cache.set(key, entry, entry.size);
     return entry.promise;
   }
 

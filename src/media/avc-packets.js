@@ -14,8 +14,36 @@ function bytesOf(value) {
     : new Uint8Array(value);
 }
 
-function sameBytes(left, right) {
+export function sameBytes(left, right) {
   return left.byteLength === right.byteLength && left.every((byte, index) => byte === right[index]);
+}
+
+export function unescapeRbsp(unit) {
+  const data = new Uint8Array(Math.max(0, unit.byteLength - 1));
+  let length = 0;
+  for (let index = 1; index < unit.byteLength; index++) {
+    if (index > 2 && unit[index] === 3 && unit[index - 1] === 0 && unit[index - 2] === 0) continue;
+    data[length++] = unit[index];
+  }
+  return data.subarray(0, length);
+}
+
+export function readUe(
+  data,
+  start,
+  incompleteMessage = 'AVC 参数编号不完整。',
+  rangeMessage = 'AVC 参数编号超出范围。',
+) {
+  let bit = start;
+  function next() {
+    if (bit >= data.length * 8) throw new Error(incompleteMessage);
+    return (data[bit >> 3] >> (7 - (bit++ & 7))) & 1;
+  }
+  let zeros = 0;
+  while (!next()) if (++zeros > 31) throw new Error(rangeMessage);
+  let value = 1;
+  for (let index = 0; index < zeros; index++) value = value * 2 + next();
+  return {start, end: bit, value: value - 1};
 }
 
 export function avccUnits(data, lengthSize) {
@@ -89,30 +117,19 @@ export function readAvcConfiguration(description) {
 
 // Only the SPS prefix is needed for avcC's chroma/bit-depth fields, not frame decoding.
 function extendedSpsFields(sps) {
-  const rbsp = [];
-  for (let index = 0; index < sps.byteLength; index++) {
-    if (sps[index] === 3 && index >= 2 && sps[index - 1] === 0 && sps[index - 2] === 0) continue;
-    rbsp.push(sps[index]);
+  const data = unescapeRbsp(sps),
+    incomplete = 'AVC SPS 参数不完整。';
+  const spsId = readUe(data, 24, incomplete, incomplete);
+  const chroma = readUe(data, spsId.end, incomplete, incomplete);
+  let cursor = chroma.end;
+  if (chroma.value === 3) {
+    if (cursor >= data.length * 8) throw new Error(incomplete);
+    cursor++; // separate_colour_plane_flag
   }
-  let bit = 32;
-  function nextBit() {
-    if (bit >= rbsp.length * 8) throw new Error('AVC SPS 参数不完整。');
-    return (rbsp[bit >> 3] >> (7 - (bit++ & 7))) & 1;
-  }
-  function unsignedExpGolomb() {
-    let zeros = 0;
-    while (nextBit() === 0) zeros++;
-    let value = 1;
-    for (let index = 0; index < zeros; index++) value = value * 2 + nextBit();
-    return value - 1;
-  }
-  unsignedExpGolomb(); // seq_parameter_set_id
-  const chromaFormat = unsignedExpGolomb();
-  if (chromaFormat === 3) nextBit(); // separate_colour_plane_flag
-  const lumaDepth = unsignedExpGolomb(),
-    chromaDepth = unsignedExpGolomb();
-  if (chromaFormat > 3 || lumaDepth > 7 || chromaDepth > 7) throw new Error('AVC SPS 色彩格式无效。');
-  return [0xfc | chromaFormat, 0xf8 | lumaDepth, 0xf8 | chromaDepth];
+  const lumaDepth = readUe(data, cursor, incomplete, incomplete);
+  const chromaDepth = readUe(data, lumaDepth.end, incomplete, incomplete);
+  if (chroma.value > 3 || lumaDepth.value > 7 || chromaDepth.value > 7) throw new Error('AVC SPS 色彩格式无效。');
+  return [0xfc | chroma.value, 0xf8 | lumaDepth.value, 0xf8 | chromaDepth.value];
 }
 
 export function createAvcConfiguration(units) {

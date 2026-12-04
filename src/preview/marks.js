@@ -1,5 +1,7 @@
+import {BEIJING_OFFSET_MS, beijingIso} from '../shared/format.js';
+
 const DAY = 86400000,
-  ZONE = 8 * 3600000;
+  ZONE = BEIJING_OFFSET_MS;
 export function parseManualTime(text, {from, to, now}) {
   const match = text.trim().match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s+(.*))?$/s);
   if (!match || +match[1] > 23 || +match[2] > 59 || +(match[3] || 0) > 59)
@@ -16,7 +18,7 @@ export function parseManualTime(text, {from, to, now}) {
   if (note.length > 200) throw new Error('备注不能超过 200 字');
   return {at, note};
 }
-export const markTime = at => new Date(at + ZONE).toISOString().slice(11, 19);
+export const markTime = at => beijingIso(at / 1000).slice(11, 19);
 
 // Each UUID has its own key: tabs never overwrite each other's queue snapshot.
 // A create payload is immutable once queued, including when its response is lost.

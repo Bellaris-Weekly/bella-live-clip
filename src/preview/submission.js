@@ -1,4 +1,4 @@
-import {delay} from './upload.js';
+import {sleep as defaultSleep} from '../shared/abortable-wait.js';
 import {assertResolved} from './templates.js';
 
 // A request is frozen before its first send and retained after ambiguous network errors.
@@ -8,7 +8,7 @@ export function createSubmissionJob({
   upload,
   clean,
   changed = () => {},
-  sleep = delay,
+  sleep = defaultSleep,
   uuid = () => crypto.randomUUID(),
 }) {
   const controller = new AbortController(),

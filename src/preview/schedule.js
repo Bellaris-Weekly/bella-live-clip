@@ -1,14 +1,11 @@
+import {beijingSchedule, parseBeijingWallTime} from '../shared/format.js';
+
 // Kept in step with bellaris-studio frontend/src/lib/schedule.ts.
-const BEIJING_OFFSET = 8 * 3600;
 const padTime = value => String(value).padStart(2, '0');
-function beijingSchedule(seconds, withSeconds = false) {
-  return new Date((seconds + BEIJING_OFFSET) * 1e3).toISOString().slice(0, withSeconds ? 19 : 16);
-}
 function parseSchedule(value) {
   if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/.test(value)) return null;
-  const timestamp = Date.parse(`${value}+08:00`) / 1e3;
-  if (!Number.isInteger(timestamp) || timestamp <= 0 || timestamp > 4294967295) return null;
-  return beijingSchedule(timestamp, value.length === 19) === value ? timestamp : null;
+  const timestamp = parseBeijingWallTime(value);
+  return timestamp !== null && timestamp <= 4294967295 ? timestamp : null;
 }
 function scheduleLabel(value, now = Date.now() / 1e3) {
   const timestamp = parseSchedule(value);

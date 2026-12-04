@@ -1,6 +1,13 @@
 const MAX_EXPORT = 5000;
 const identifier = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:+-]{0,127}$/.test(value);
-const bad = code => Object.assign(new Error(code), {status: 400});
+
+export class LogQueryError extends Error {
+  constructor(code, status = 400) {
+    super(code);
+    this.status = status;
+  }
+}
+const bad = code => new LogQueryError(code);
 const iso = value => {
   const date = new Date(value);
   if (!value || !Number.isFinite(date.getTime())) throw bad('invalid_time');
@@ -98,7 +105,7 @@ export async function downloadLogs(database, params, head = false) {
     .bind(...query.values, MAX_EXPORT + 1)
     .first();
   if (!count || !Number.isFinite(count.count)) throw new Error('storage_unavailable');
-  if (count.count > MAX_EXPORT) throw Object.assign(new Error('export_too_large'), {status: 413});
+  if (count.count > MAX_EXPORT) throw new LogQueryError('export_too_large', 413);
   if (head)
     return new Response(null, {
       headers: {'Cache-Control': 'no-store', 'X-Log-Count': String(count.count), 'X-Log-Snapshot': query.snapshot},

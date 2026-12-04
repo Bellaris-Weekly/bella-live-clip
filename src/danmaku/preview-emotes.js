@@ -1,3 +1,6 @@
+import {raceAbort} from '../shared/abortable-wait.js';
+import {createLimiter} from '../shared/concurrent.js';
+import {createLruCache} from '../shared/lru-cache.js';
 import {boundedFetch, publicUrl} from './archive.js';
 import {loadEmoteCatalog} from './emotes.js';
 
@@ -9,44 +12,19 @@ export function createPreviewEmoteCache(
 ) {
   const controller = new AbortController();
   signal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
-  const entries = new Map();
-  const lanes = Array.from({length: 3}, () => Promise.resolve());
-  let catalog,
-    bytes = 0,
-    lane = 0;
-  function remove(key) {
-    bytes -= entries.get(key)?.size ?? 0;
-    entries.delete(key);
-  }
-  function trim(extraBytes = 0, extraEntries = 0) {
-    for (const [key, entry] of entries) {
-      if (bytes + extraBytes <= maxBytes && entries.size + extraEntries <= maxEntries) break;
-      if (entry.size !== undefined) remove(key);
-    }
-  }
+  const entries = createLruCache({maxEntries, maxBytes, canEvict: (_, entry) => entry.size !== undefined});
+  const limiter = createLimiter(3);
+  let catalog;
   async function wait(promise, caller) {
     caller?.throwIfAborted();
     signal.throwIfAborted();
-    if (!caller) return promise;
-    let abort;
-    try {
-      const result = await Promise.race([
-        promise,
-        new Promise((_, reject) => {
-          abort = () => reject(caller.reason);
-          caller.addEventListener('abort', abort, {once: true});
-        }),
-      ]);
-      caller.throwIfAborted();
-      signal.throwIfAborted();
-      return result;
-    } finally {
-      caller.removeEventListener('abort', abort);
-    }
+    const result = await raceAbort(promise, caller);
+    signal.throwIfAborted();
+    return result;
   }
   const clear = () => {
+    limiter.clear(signal.reason);
     entries.clear();
-    bytes = 0;
     catalog = null;
   };
   signal.addEventListener('abort', clear, {once: true});
@@ -65,16 +43,12 @@ export function createPreviewEmoteCache(
       caller?.throwIfAborted();
       const key = entry.file;
       let own = entries.get(key);
-      if (own) {
-        entries.delete(key);
-        entries.set(key, own);
-      } else {
-        trim(0, 1);
+      if (!own) {
+        entries.evict(1, 0);
         if (entries.size >= maxEntries) throw new Error('弹幕表情缓存请求过多，请稍后重试。');
         own = {};
-        const slot = lane++ % lanes.length;
-        own.promise = lanes[slot]
-          .then(async () => {
+        own.promise = limiter
+          .run(async () => {
             signal.throwIfAborted();
             const result = await boundedFetch(publicUrl(key.split('/').map(encodeURIComponent).join('/'), 'emotes/'), {
               signal,
@@ -83,23 +57,19 @@ export function createPreviewEmoteCache(
               operation: 'emoteFetch',
             });
             signal.throwIfAborted();
-            if (entries.get(key) !== own) return result;
-            trim(result.bytes.byteLength);
+            if (entries.peek(key) !== own) return result;
+            entries.evict(0, result.bytes.byteLength);
             if (result.bytes.byteLength > maxBytes) entries.delete(key);
             else {
               own.size = result.bytes.byteLength;
-              bytes += own.size;
+              entries.resize(key, own.size);
             }
             return result;
           })
           .catch(error => {
-            if (entries.get(key) === own) remove(key);
+            if (entries.peek(key) === own) entries.delete(key);
             throw error;
           });
-        lanes[slot] = own.promise.then(
-          () => {},
-          () => {},
-        );
         entries.set(key, own);
       }
       return wait(own.promise, caller);
@@ -109,7 +79,7 @@ export function createPreviewEmoteCache(
       clear();
     },
     discard(entry) {
-      if (entries.get(entry.file)?.size !== undefined) remove(entry.file);
+      if (entries.peek(entry.file)?.size !== undefined) entries.delete(entry.file);
     },
   };
 }

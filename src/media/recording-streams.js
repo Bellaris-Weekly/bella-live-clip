@@ -4,7 +4,7 @@ const unavailable = '这场暂时没有可下载的录像分段，请稍后刷�
 
 // A zero in the API can still refer to a real playlist. Anchor its media at the
 // original wall time and never extend it into the following part.
-export async function measureRecordingStream(parts, index, record, request, signal) {
+async function measurePart(parts, index, record, request, signal) {
   const part = parts[index];
   const response = await request(part.stream, {signal});
   signal?.throwIfAborted();
@@ -15,10 +15,10 @@ export async function measureRecordingStream(parts, index, record, request, sign
     record.live ? Infinity : record.end,
   );
   if (!Number.isFinite(end) || end <= Math.max(record.start, part.start_time)) throw new Error(unavailable);
-  return {...part, end_time: end, playlistTimed: true};
+  return {...part, end_time: end};
 }
 
-export async function recordingStreams(record, parts, request, signal, previous = []) {
+export async function recordingStreams(record, parts, request, signal) {
   signal?.throwIfAborted();
   const end = record.live ? Infinity : record.end;
   const candidates = parts.filter(
@@ -33,17 +33,20 @@ export async function recordingStreams(record, parts, request, signal, previous 
   );
   const timed = part => part.end_time > part.start_time;
   if (candidates.some(timed)) {
-    // A recovered part that is already open still belongs to the recording
-    // after a reconnect, even if the API keeps reporting its duration as zero.
-    const known = new Map(previous.filter(part => part.playlistTimed).map(part => [part.start_time, part.end_time]));
-    const streams = candidates.map((part, i) => {
-      const measured = Math.min(known.get(part.start_time) ?? 0, candidates[i + 1]?.start_time ?? Infinity, end);
-      return !timed(part) && measured > Math.max(record.start, part.start_time)
-        ? {...part, end_time: measured, playlistTimed: true}
-        : part;
-    });
-    // Interior parts stay selectable. Measure an interior zero only on demand.
-    return streams.slice(streams.findIndex(timed), streams.findLastIndex(timed) + 1);
+    const trimmed = candidates.slice(candidates.findIndex(timed), candidates.findLastIndex(timed) + 1);
+    const playable = [];
+    for (let index = 0; index < trimmed.length; index++) {
+      if (timed(trimmed[index])) {
+        playable.push(trimmed[index]);
+        continue;
+      }
+      try {
+        playable.push(await measurePart(trimmed, index, record, request, signal));
+      } catch {
+        signal?.throwIfAborted();
+      }
+    }
+    return playable;
   }
 
   // With no reported footage, try the playlists before declaring the recording
@@ -52,7 +55,7 @@ export async function recordingStreams(record, parts, request, signal, previous 
   let failure;
   for (let index = 0; index < candidates.length; index++) {
     try {
-      playable.push(await measureRecordingStream(candidates, index, record, request, signal));
+      playable.push(await measurePart(candidates, index, record, request, signal));
     } catch (error) {
       signal?.throwIfAborted();
       failure ??= error;

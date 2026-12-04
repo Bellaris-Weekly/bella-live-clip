@@ -1,3 +1,8 @@
+import {raceAbort} from '../shared/abortable-wait.js';
+import {createLruCache} from '../shared/lru-cache.js';
+import {normalizeHdslbImageUrl} from '../shared/url.js';
+import {parseBiliJson} from './gm-request.js';
+
 // B站 videoshot sheets contain a grid of preview stills, not playable media.
 export function storyboardCell(data, time) {
   const {img_x_len: columns, img_y_len: rows, img_x_size: width, img_y_size: height, image, index} = data;
@@ -22,11 +27,10 @@ export function storyboardCell(data, time) {
   const position = Math.max(0, low - 1 - offset),
     sheet = Math.floor(position / (columns * rows));
   if (!image[sheet]) throw new Error('当前位置暂无进度预览图。');
-  const url = new URL(image[sheet], 'https://www.bilibili.com');
-  if (url.protocol !== 'https:' || !(url.hostname === 'hdslb.com' || url.hostname.endsWith('.hdslb.com')))
-    throw new Error('预览图地址不受支持。');
+  const sheetUrl = normalizeHdslbImageUrl(image[sheet], {base: 'https://www.bilibili.com', httpsOnly: true});
+  if (!sheetUrl) throw new Error('预览图地址不受支持。');
   return {
-    url: url.href,
+    url: sheetUrl,
     x: (position % columns) * width,
     y: Math.floor((position % (columns * rows)) / columns) * height,
     width,
@@ -43,27 +47,14 @@ export function createSubmissionStoryboard({
   decode = blob => createImageBitmap(blob),
 }) {
   const lifetime = new AbortController(),
-    sheets = new Map();
+    sheets = createLruCache({maxEntries: 2, onEvict: (_, entry) => release(entry)});
   let metadata = null;
   // Pointer moves cancel only their own wait. Metadata and sheets belong to the
   // loaded video, so the next position can reuse an in-flight download.
   async function wait(pending, signal) {
-    signal.throwIfAborted();
-    let abort;
-    try {
-      const result = await Promise.race([
-        pending,
-        new Promise((_, reject) => {
-          abort = () => reject(signal.reason);
-          signal.addEventListener('abort', abort, {once: true});
-        }),
-      ]);
-      signal.throwIfAborted();
-      lifetime.signal.throwIfAborted();
-      return result;
-    } finally {
-      signal.removeEventListener('abort', abort);
-    }
+    const result = await raceAbort(pending, signal);
+    lifetime.signal.throwIfAborted();
+    return result;
   }
   function getMetadata() {
     if (!metadata)
@@ -75,9 +66,11 @@ export function createSubmissionStoryboard({
           referer: submission.referer,
         });
         lifetime.signal.throwIfAborted();
-        const result = JSON.parse(data);
-        if (result.code !== 0 || !result.data) throw new Error('这个视频暂无进度预览图。');
-        return result.data;
+        return parseBiliJson(data, {
+          parseMessage: '这个视频暂无进度预览图。',
+          emptyMessage: '这个视频暂无进度预览图。',
+          messages: new Proxy({}, {get: () => '这个视频暂无进度预览图。'}),
+        });
       })().catch(error => {
         metadata = null;
         throw error;
@@ -90,20 +83,11 @@ export function createSubmissionStoryboard({
   }
   function getSheet(url) {
     let entry = sheets.get(url);
-    if (entry) {
-      sheets.delete(url);
-      sheets.set(url, entry);
-      return entry.pending;
-    }
+    if (entry) return entry.pending;
     entry = {controller: new AbortController(), image: null, pending: null};
-    sheets.set(url, entry);
     // Keep both sides of a sheet boundary, including pending downloads. Eviction
     // bounds network work and decoded memory even when scrubbing a long video.
-    if (sheets.size > 2) {
-      const oldest = sheets.keys().next().value;
-      release(sheets.get(oldest));
-      sheets.delete(oldest);
-    }
+    sheets.set(url, entry);
     const {signal} = entry.controller;
     entry.pending = (async () => {
       const {data} = await mediaRequest(url, {type: 'arraybuffer', signal, referer: submission.referer});
@@ -116,7 +100,7 @@ export function createSubmissionStoryboard({
       entry.image = image;
       return image;
     })().catch(error => {
-      if (sheets.get(url) === entry) sheets.delete(url);
+      if (sheets.peek(url) === entry) sheets.delete(url);
       throw error;
     });
     return entry.pending;
@@ -139,8 +123,7 @@ export function createSubmissionStoryboard({
     },
     dispose() {
       lifetime.abort();
-      for (const entry of sheets.values()) release(entry);
-      sheets.clear();
+      sheets.clear(true);
     },
   };
 }

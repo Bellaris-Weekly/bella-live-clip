@@ -1,10 +1,9 @@
-import {Input, BlobSource, MP4, MPEG_TS, EncodedPacketSink, Conversion} from 'mediabunny';
+import {Input, BlobSource, MP4, MPEG_TS, EncodedPacketSink} from 'mediabunny';
 import {segmentKey, selectPlaylistRange} from './playlist.js';
-import {trimPrecise} from './smart-trim.js';
+import {trimCopy, trimPrecise} from './smart-trim.js';
 import {recordingTime} from './recording-timeline.js';
 import {saveRecording} from './recording.js';
 import {createSegmentProbe} from './recording-download.js';
-import {createMediaOutput} from './file-output.js';
 import {createTemporaryMedia, mediaStorageError} from './temporary-media.js';
 import {LIVE_MISSING_RETRIES} from '../services/retry-request.js';
 import {createExportMetrics} from './export-metrics.js';
@@ -22,57 +21,6 @@ export async function readExportDimensions(file) {
     return {fileWidth: await video.getCodedWidth(), fileHeight: await video.getCodedHeight()};
   } finally {
     input.dispose();
-  }
-}
-
-// The caller owns the Input so HLS and Blob inputs use the same conversion path.
-export async function convertInput(
-  input,
-  {
-    start,
-    end,
-    precise = false,
-    compositor,
-    signal,
-    onProgress = () => {},
-    onProcessingStart = () => {},
-    fileHandle,
-    metrics,
-  } = {},
-) {
-  signal?.throwIfAborted();
-  if (precise || compositor)
-    return trimPrecise(input, {start, end, signal, onProgress, onProcessingStart, fileHandle, compositor, metrics});
-  const session = await createMediaOutput({fileHandle, signal, metrics}),
-    {output} = session;
-  let conversion, canceling, failure;
-  const cancel = () => {
-    if (conversion) canceling = conversion.cancel();
-  };
-  signal?.addEventListener('abort', cancel, {once: true});
-  try {
-    const options = {input, output, copy: {mode: 'forced'}, showWarnings: false};
-    if (start !== undefined || end !== undefined) options.trim = {start, end};
-    conversion = await Conversion.init(options);
-    signal?.throwIfAborted();
-    if (!conversion.isValid || conversion.discardedTracks.length) {
-      throw new Error('这段录像无法保存为 MP4，已停止，以免丢失声音或画面。');
-    }
-    conversion.onProgress = onProgress;
-    onProcessingStart();
-    await conversion.execute();
-    signal?.throwIfAborted();
-    return await session.finish();
-  } catch (error) {
-    failure = signal?.aborted ? signal.reason : error;
-    throw failure;
-  } finally {
-    signal?.removeEventListener('abort', cancel);
-    await cleanUp(
-      failure,
-      () => canceling,
-      () => session.cancel(failure),
-    );
   }
 }
 
@@ -301,23 +249,9 @@ export async function exportSelection(
         report();
         const finishOrigin = metrics?.start('originProbe');
         try {
-          const {partOrigin, firstVideoDecodeTime} = await import('./replay-clock.js');
+          const {probeGroupClock} = await import('./mp4-index.js');
           const {streamOrigin} = await import('../danmaku/clock.js');
-          const [first, init] = await Promise.all([
-            probe.read(group.firstSegment),
-            group.firstMap ? probe.read(group.firstMap) : null,
-          ]);
-          const firstInput = new Input({
-            source: new BlobSource(new Blob(init ? [init, first] : [first])),
-            formats: [MP4],
-          });
-          try {
-            const track = await firstInput.getPrimaryVideoTrack();
-            if (!track) throw new Error('首分片没有视频轨，无法对齐弹幕。');
-            origin = partOrigin(group.part, firstVideoDecodeTime(first, track.id, await track.getTimeResolution()));
-          } finally {
-            firstInput.dispose();
-          }
+          ({origin} = await probeGroupClock(group, probe.read, signal));
           // Prefer the archive's measured stream clock; the start-time estimate
           // (whole seconds, about ±3 s) only selects the epoch, else it is the fallback.
           const [{streamClock}, {metadata}] = await Promise.all([import('../danmaku/parquet.js'), preparedComments]);
@@ -350,7 +284,7 @@ export async function exportSelection(
         const {exportStreamingDanmaku} = await import('./streaming-export.js');
         const result = await exportStreamingDanmaku(api, record, expanded, plan, {
           origin,
-          adjustment: danmaku.adjustment,
+          adjustment: danmaku.adjustment ?? 0,
           blacklist: await preparedBlacklist,
           preparedComments,
           preparedEmoteCatalog,
@@ -432,10 +366,10 @@ export async function exportSelection(
       });
       signal?.throwIfAborted();
       message = '正在裁剪';
-      const result = await convertInput(input, {
+      const trim = precise ? trimPrecise : trimCopy;
+      const result = await trim(input, {
         start,
         end,
-        precise,
         signal,
         metrics,
         fileHandle: destination.handle,

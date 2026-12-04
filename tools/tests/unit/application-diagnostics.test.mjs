@@ -13,7 +13,7 @@ const stubs = {
   'page-progress': 'export const bindPageProgress=()=>()=>{};',
   'export-progress': 'export const renderExportProgress=()=>{};export const limitProgress=render=>render;',
   schedule:
-    'export const matchSessions=records=>new Map(records.map(record=>[record,record]));export const scheduleMonths=()=>[];export class ScheduleService{async enrich(records){return {records};}}',
+    'export const matchSessions=records=>new Map(records.map(record=>[record,record]));export const scheduleMonths=()=>[];export const submissionSchedule=async record=>({matched:null,session:record,recent:[],failed:false});export class ScheduleService{async enrich(records){return {records};}}',
   submission: 'export const createSubmissionService=()=>({load:()=>scenario.loadVideo()});',
   'submission-storyboard': 'export const createSubmissionStoryboard=()=>({});',
   'submission-player': 'export const createSubmissionPlayer=()=>scenario.player;',
@@ -33,9 +33,9 @@ const stubs = {
   'submission-export': 'export const exportSubmission=(request,record,selection,options)=>scenario.export(options);',
   export: 'export const exportSelection=(api,record,groups,selection,options)=>scenario.export(options,groups);',
   'recording-plan':
-    'export class RecordingPlan{constructor(api,streams,signal){this.streams=streams;this.signal=signal;scenario.plans.push(this);}async load(){return scenario.groups;}async loadPart(index){return scenario.groups.filter(group=>group.streamIndex===index);}}',
+    'export class RecordingPlan{constructor(api,streams,signal,clocks=new Map()){this.streams=streams;this.signal=signal;this.clocks=clocks;scenario.plans.push(this);}async load(){return scenario.groups;}async loadPart(index){return scenario.groups.filter(group=>group.streamIndex===index);}async locate(){return null;}async loadClocks(){return [];}}',
   'recording-estimate':
-    'export const estimateRecordingRate=async()=>{scenario.estimates++;return null;};export const estimateSelectionBytes=()=>0;',
+    'export const estimateRecordingRate=async()=>{scenario.estimates++;return null;};export const estimateSelectionBytes=()=>0;export const estimateSubmissionBytes=(r,s)=>((r.media.video.bandwidth+(r.media.audio?.bandwidth||0))*(s.end-s.start))/8;',
   recording: 'export const saveRecording=(api,groups,handle,options)=>scenario.export(options,groups);',
   'temporary-media':
     'export const createTemporaryMedia=()=>{};export const ensureTemporarySpace=async(...args)=>scenario.space?.(...args);export const mediaStorageError=error=>error;',
@@ -876,14 +876,14 @@ test('三种导出方式互斥：弹幕按默认时间压制，切回原画或�
     await f.scenario.actions.download();
     const options = outputs.at(-1);
     assert.equal(options.precise, mode !== 'copy');
-    assert.equal(options.danmaku?.adjustment, mode === 'danmaku' ? 0 : undefined);
+    assert.equal(Boolean(options.danmaku), mode === 'danmaku');
   }
   f.scenario.actions.setWhole(true);
   await f.scenario.actions.download();
   assert.equal(outputs.at(-1).danmaku, undefined);
   f.scenario.actions.setWhole(false);
   await f.scenario.actions.download();
-  assert.equal(outputs.at(-1).danmaku.adjustment, 0);
+  assert.ok(outputs.at(-1).danmaku.blacklistCache);
 });
 
 test('弹幕预览跟随模式与面板开关，拖动隐藏，整场和离开场次停止', async () => {

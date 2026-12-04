@@ -47,3 +47,9 @@ export function estimateSelectionBytes(estimate, recordStart, selection) {
   }
   return bytes;
 }
+
+export function estimateSubmissionBytes(record, selection) {
+  return (
+    ((record.media.video.bandwidth + (record.media.audio?.bandwidth || 0)) * (selection.end - selection.start)) / 8
+  );
+}

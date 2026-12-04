@@ -1,5 +1,5 @@
 import {logsPage, startLogViewer} from './logs-page.js';
-import {listLogs, downloadLogs} from './logs-query.js';
+import {LogQueryError, listLogs, downloadLogs} from './logs-query.js';
 import {redactContext, redactText} from '../shared/log-redaction.js';
 
 const MAX_BODY_BYTES = 64 * 1024;
@@ -8,6 +8,7 @@ const RATE_LIMIT = 60,
   RATE_WINDOW_MS = 60 * 1000;
 const RETENTION_MS = 90 * 24 * 60 * 60 * 1000,
   CLEANUP_CHANCE = 0.02;
+const TERMINAL_OUTCOMES = new Set(['completed', 'failed', 'canceled', 'stopped', 'partial']);
 const fields = ['id', 'source', 'event', 'level', 'version', 'message', 'context'];
 const cors = {
   'Access-Control-Allow-Origin': '*',
@@ -135,15 +136,9 @@ export default {
         if (download) return await downloadLogs(env.LOGS_DB, url.searchParams, request.method === 'HEAD');
         return json(200, await listLogs(env.LOGS_DB, url.searchParams));
       } catch (failure) {
-        const clientError = [
-          'invalid_filter',
-          'invalid_time',
-          'invalid_cursor',
-          'invalid_time_range',
-          'invalid_limit',
-          'export_too_large',
-        ].includes(failure.message);
-        return error(clientError ? failure.status : 503, clientError ? failure.message : 'storage_unavailable');
+        return failure instanceof LogQueryError
+          ? error(failure.status, failure.message)
+          : error(503, 'storage_unavailable');
       }
     }
     if (url.pathname !== '/v1/logs') return error(404, 'not_found');
@@ -164,9 +159,7 @@ export default {
     try {
       const operation = log.context.operation?.id;
       const tracked = typeof operation === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(operation);
-      const terminal = ['completed', 'failed', 'canceled', 'stopped', 'partial'].includes(
-        log.context.operation?.outcome,
-      );
+      const terminal = TERMINAL_OUTCOMES.has(log.context.operation?.outcome);
       const receivedAt = new Date().toISOString();
       if (tracked) {
         const sequence = log.context.operation.sequence;
@@ -183,7 +176,7 @@ export default {
         const previous = JSON.parse(exists.context).operation ?? {};
         if (
           log.context.operation.sequence <= (previous.sequence ?? -1) ||
-          (!terminal && ['completed', 'failed', 'canceled', 'stopped', 'partial'].includes(previous.outcome))
+          (!terminal && TERMINAL_OUTCOMES.has(previous.outcome))
         )
           return json(200, {ok: true, duplicate: true});
         if (!terminal && Date.parse(receivedAt) - Date.parse(exists.received_at) < 5000)

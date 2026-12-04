@@ -57,6 +57,35 @@ export function formatDate(unix, withSeconds = false) {
   }).format(new Date(unix * 1000));
 }
 
+export const BEIJING_OFFSET = 8 * 3600;
+export const BEIJING_OFFSET_MS = BEIJING_OFFSET * 1000;
+
+export function beijingIso(seconds) {
+  return new Date((seconds + BEIJING_OFFSET) * 1000).toISOString();
+}
+
+export function beijingSchedule(seconds, withSeconds = false) {
+  return beijingIso(seconds).slice(0, withSeconds ? 19 : 16);
+}
+
+export function beijingMonth(seconds) {
+  return beijingIso(seconds).slice(0, 7);
+}
+
+export function beijingDotDate(seconds) {
+  const date = new Date((seconds + BEIJING_OFFSET) * 1000);
+  return `${date.getUTCFullYear()}.${date.getUTCMonth() + 1}.${date.getUTCDate()}`;
+}
+
+export function parseBeijingWallTime(value) {
+  if (typeof value !== 'string') return null;
+  const normalized = value.replace(' ', 'T');
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/.test(normalized)) return null;
+  const timestamp = Date.parse(`${normalized}+08:00`) / 1000;
+  if (!Number.isInteger(timestamp) || timestamp <= 0) return null;
+  return beijingSchedule(timestamp, normalized.length === 19) === normalized ? timestamp : null;
+}
+
 export function formatBytes(bytes) {
   if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(2)} GB`;
   if (bytes >= 1e6) return `${(bytes / 1e6).toFixed(1)} MB`;

@@ -1,4 +1,5 @@
 import {measureMediaRequest} from '../shared/media-metrics.js';
+import {estimateSubmissionBytes} from './recording-estimate.js';
 import {mediaStorageError} from './temporary-media.js';
 import {openSubmissionMedia} from './remote-mp4.js';
 import {trimCopyTracks, trimPreciseTracks} from './smart-trim.js';
@@ -27,7 +28,10 @@ export async function exportSubmission(
   const estimates = new Map();
   const descriptors = [submission.media.video, submission.media.audio].filter(Boolean);
   for (const descriptor of descriptors)
-    estimates.set(descriptor, descriptor.bandwidth ? (descriptor.bandwidth * (end - start)) / 8 : null);
+    estimates.set(
+      descriptor,
+      descriptor.bandwidth ? estimateSubmissionBytes({media: {video: descriptor}}, selection) : null,
+    );
   const retries = new Map();
   const report = () =>
     onProgress({
