@@ -101,6 +101,7 @@ test('preview application opens only login when logged out, blocks editor/export
   assert.equal($('panel').hasAttribute('data-logged-out'), false);
   assert.ok(calls.includes('current'));
   f.client.logout();
+  await tick();
   assert.equal($('studioLogin').hidden, false);
   assert.ok($('panel').hasAttribute('data-logged-out'));
   const before = calls.length;
@@ -114,11 +115,6 @@ async function session(t) {
   const f = environment();
   f.login();
   f.w.eval(marksCode);
-  // Only the shortcut field is DOM the session binds to; everything else is state.
-  const root = f.w.document.createElement('div');
-  root.innerHTML = '<input id="markShortcut">';
-  root.getElementById = id => root.querySelector(`#${id}`);
-  f.w.document.body.append(root);
   let record = {key: 'session', room: 99, start: 1000, end: 1200, live: true},
     marks = [],
     conflict = false,
@@ -154,7 +150,6 @@ async function session(t) {
   };
   f.client.check = async () => {};
   const ui = f.w.fixture.createMarksSession({
-    root,
     client: f.client,
     ...f.store,
     api: {current: async () => ({room: 12000, live: true, start: 1000, title: '直播', member: '贝拉'})},
@@ -181,7 +176,6 @@ async function session(t) {
   await tick();
   return {
     ...f,
-    root,
     ui,
     state: ui.state,
     actions: ui.actions,
@@ -256,8 +250,7 @@ test('marks capture drafts in memory, moves the time, saves notes, drops blank d
   );
   f.actions.discardCapture();
   assert.equal(f.state.capture.value, null);
-  const field = f.root.getElementById('markShortcut');
-  field.dispatchEvent(new f.w.KeyboardEvent('keydown', {key: 'C', code: 'KeyC', altKey: true, shiftKey: true}));
+  f.ui.shortcut.record(new f.w.KeyboardEvent('keydown', {key: 'C', code: 'KeyC', altKey: true, shiftKey: true}));
   assert.equal(f.store.get('marks.shortcut', null), null, 'Alt+Shift+C cannot be assigned to marks');
   assert.equal(f.state.shortcut.value, 'Alt+Shift+M');
 });

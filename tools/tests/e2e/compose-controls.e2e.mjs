@@ -82,7 +82,7 @@ test('calendar works inside the clipped shadow panel, retains its time in a non-
   await page.getByRole('button', {name: '定时投稿', exact: true}).click();
   await page.getByRole('button', {name: '取消定时', exact: true}).click();
   await popup.waitFor({state: 'hidden'});
-  assert.equal(await page.locator('[data-scheduleAt]').inputValue(), '');
+  assert.equal(await page.evaluate(() => window.controls.form.state.value.scheduleAt), '');
 });
 
 test('part edits and removed bumper reach submission; presets reload with only their style', async t => {
@@ -129,24 +129,3 @@ for (const width of [1280, 620])
     });
     await page.screenshot({animations: 'disabled', path: `.local/compose-controls/${width}-dark.png`});
   });
-
-test('calendar fallback stays clickable outside panel clipping when the popover API is unavailable', async t => {
-  const page = await browser.newPage({viewport: {width: 1000, height: 700}});
-  t.after(() => page.close());
-  await page.addInitScript(() => {
-    HTMLElement.prototype.showPopover = undefined;
-  });
-  await page.goto(origin);
-  await page.getByRole('button', {name: '定时投稿', exact: true}).click();
-  const dialog = page.getByRole('dialog', {name: '选择投稿时间'});
-  await dialog.waitFor({state: 'visible'});
-  assert.equal(await dialog.evaluate(element => element.parentNode instanceof ShadowRoot), true);
-  await page.getByRole('button', {name: '取消定时', exact: true}).click();
-  await dialog.waitFor({state: 'hidden'});
-  assert.equal(
-    await page
-      .locator('.schedule-popover')
-      .evaluate(element => element.parentElement.hasAttribute('data-schedule-picker')),
-    true,
-  );
-});

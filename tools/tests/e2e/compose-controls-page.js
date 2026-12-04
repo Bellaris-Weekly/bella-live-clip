@@ -1,11 +1,10 @@
-import {h, render, options} from 'preact';
+import {h, render} from 'preact';
 import {signal} from '@preact/signals';
 import {ComposeSheet} from '../../../src/ui/compose.jsx';
 import {createTemplateForm} from '../../../src/preview/template-form.js';
 import {createCover} from '../../../src/preview/cover.js';
 import theme from '../../../src/ui/theme.css';
 
-options.debounceRendering = callback => callback();
 const host = document.createElement('div');
 document.body.append(host);
 const root = host.attachShadow({mode: 'open'}),
@@ -22,8 +21,7 @@ Object.assign(panel.style, {
   animation: 'none',
 });
 root.append(panel);
-render(h(ComposeSheet, {composer: null}), panel);
-const form = createTemplateForm(root.getElementById('composeForm'));
+const form = createTemplateForm();
 const get = (key, fallback) => JSON.parse(localStorage.getItem(key) || 'null') ?? fallback;
 const set = (key, value) => localStorage.setItem(key, JSON.stringify(value));
 const cover = createCover({get, set});
@@ -71,6 +69,7 @@ const view = signal({
 let submissions = 0;
 const composer = {
   cover,
+  form,
   view,
   actions: {
     confirm() {

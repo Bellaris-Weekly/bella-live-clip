@@ -1,5 +1,5 @@
 import {isEditing} from '../ui/shortcuts.js';
-import {formatTimeRange, parseTime} from '../shared/format.js';
+import {parseTime} from '../shared/format.js';
 
 // Setting the selection by button, typed time or key.
 export function bindEditorInput({root, timeline, status, getPlayer, togglePlayback, isActive, keys = {}}) {
@@ -28,7 +28,6 @@ export function bindEditorInput({root, timeline, status, getPlayer, togglePlayba
     const time = parseTime(value);
     if (time === null) status('时间格式不对，例如 1:02:03 或 62.5。', true);
     else applySelection({...timeline.getSelection(), [edge]: time});
-    renderRange(timeline.getSelection());
   }
   const editorKeys = {' ': () => togglePlayback(), i: markStart, o: markEnd, ...keys};
   $('editPage').addEventListener(
@@ -55,10 +54,5 @@ export function bindEditorInput({root, timeline, status, getPlayer, togglePlayba
     },
     {capture: true},
   );
-  function renderRange({start, end}) {
-    const [from, to] = formatTimeRange(start, end).split(' — ');
-    if (root.activeElement !== $('selectionStart')) $('selectionStart').value = from;
-    if (root.activeElement !== $('selectionEnd')) $('selectionEnd').value = to;
-  }
-  return {renderRange, markStart, markEnd, typeTime};
+  return {markStart, markEnd, typeTime};
 }

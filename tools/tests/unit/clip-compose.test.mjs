@@ -8,11 +8,10 @@ const code = (
   await build({
     // The composer drives the real sheet: it builds its form into hosts the sheet renders.
     stdin: {
-      contents: `import {h, render, options} from 'preact';
+      contents: `import {h, render} from 'preact';
         import {ComposeSheet} from './src/ui/compose.jsx';
         export {createComposer} from './src/preview/compose.js';
         export {createTemplateForm} from './src/preview/template-form.js';
-        options.debounceRendering = callback => callback();
         export const show = (root, composer) => render(h(ComposeSheet, {composer}), root);`,
       resolveDir: process.cwd(),
     },
@@ -81,6 +80,10 @@ function type(element, value) {
   element.value = value;
   element.dispatchEvent(new element.ownerDocument.defaultView.Event('input', {bubbles: true}));
 }
+function choose(element, value) {
+  element.value = value;
+  element.dispatchEvent(new element.ownerDocument.defaultView.Event('change', {bubbles: true}));
+}
 function fixture(defaults = {account_mid: 7}, items = templates, matched = true, submissions = [], settings = {}) {
   const dom = new JSDOM('<!doctype html><div id="host"></div>', {
     runScripts: 'outside-only',
@@ -125,7 +128,6 @@ function fixture(defaults = {account_mid: 7}, items = templates, matched = true,
   w.HTMLCanvasElement.prototype.getContext = () => context;
   w.HTMLCanvasElement.prototype.toBlob = callback => callback(new Blob(['jpeg'], {type: 'image/jpeg'}));
   w.eval(code);
-  w.fixture.show(root, null);
   const preferences = new Map();
   const calls = [],
     captured = [],
@@ -281,10 +283,13 @@ test('composer exports to OPFS while form is open, takes a cover frame inside th
   type(f.field('title'), '投稿标题');
   f.root.querySelector('[aria-label="删除标签 模板标签"]').click();
   f.root.querySelector('[aria-label="添加标签"]').click();
+  await tick();
   type(f.field('tags'), '自选');
   f.api.actions.close();
+  await tick();
   assert.equal(f.root.querySelector('form').hidden, true);
   f.api.actions.start();
+  await tick();
   assert.equal(f.root.querySelector('form').hidden, false);
   assert.equal(f.field('title').value, '投稿标题');
   f.field('confirm').click();
@@ -325,6 +330,7 @@ test('a changed clip is offered on return: exporting it cancels the old export, 
   f.select({start: 10, end: 15});
   f.api.markSelected({id: 'two', at: 100001000, note: '第二条'});
   f.api.actions.start();
+  await tick();
   assert.match(f.field('stale').textContent, /00:10–00:15/);
   assert.equal(f.w.exports.length, 1, 'nothing restarts by itself');
   f.field('restart').click();
@@ -335,6 +341,7 @@ test('a changed clip is offered on return: exporting it cancels the old export, 
   assert.match(f.field('mark').textContent, /第二条/);
   assert.equal(f.field('title').value, '保留标题');
   f.field('mark').querySelector('button').click();
+  await tick();
   assert.equal(f.field('mark'), null);
   f.field('cancel').click();
   await until(() => f.files.size === 0);
@@ -354,8 +361,10 @@ test('the exported clip plays on the page until it is cleaned up, and stops when
   const url = f.field('preview').getAttribute('src');
   assert.match(url, /^blob:/);
   f.api.actions.close();
+  await tick();
   assert.equal(f.urls.paused, 1);
   f.api.actions.start();
+  await tick();
   f.field('cancel').click();
   await until(() => f.field('preview') === null && f.files.size === 0);
   assert.deepEqual(f.urls.revoked, [url]);
@@ -386,10 +395,9 @@ test('template switching and free-text live/clipper edits affect only this submi
   });
   f.api.actions.start();
   await until(() => !f.field('confirm').disabled);
-  f.field('clipper').value = '自选署名 $&';
-  f.field('clipper').dispatchEvent(new f.w.Event('input', {bubbles: true}));
-  f.field('template').value = '1';
-  f.field('template').dispatchEvent(new f.w.Event('change'));
+  type(f.field('clipper'), '自选署名 $&');
+  choose(f.field('template'), '1');
+  await tick();
   assert.equal(f.field('title').value, '自选标题');
   assert.equal(f.field('tid').value, '9');
   assert.match(f.root.querySelector('[data-tag-list]').textContent, /自选模板/);
@@ -397,16 +405,16 @@ test('template switching and free-text live/clipper edits affect only this submi
   // Only the inputs the template's variables need are shown, as in the studio.
   assert.equal(f.field('live-label').hidden, true);
   assert.equal(f.field('clipper-label').hidden, false);
-  f.field('template').value = '2';
-  f.field('template').dispatchEvent(new f.w.Event('change'));
-  f.field('live').value = 'custom';
-  f.field('live').dispatchEvent(new f.w.Event('change'));
+  choose(f.field('template'), '2');
+  await tick();
+  choose(f.field('live'), 'custom');
+  await tick();
   assert.equal(f.field('live-label').hidden, false);
   assert.equal(f.field('live-custom-label').hidden, false);
   // The date starts at the recording's day (UTC+8); the title is typed.
   assert.equal(f.field('live-date').value, '1970-01-02');
-  f.field('live-title').value = '手动直播';
-  f.field('live-title').dispatchEvent(new f.w.Event('input', {bubbles: true}));
+  type(f.field('live-title'), '手动直播');
+  await tick();
   assert.equal(f.field('desc').value, '1970.1.2  手动直播 视频二创组——自选署名 $&');
   f.field('confirm').click();
   await until(() => f.field('confirm').textContent.includes('等待上传'));
@@ -436,12 +444,12 @@ test('no matching event leaves template unselected, defaults live to newest, and
   type(f.field('title'), '标题');
   f.field('confirm').click();
   await until(() => f.field('error')?.textContent.includes('有效分区'));
-  f.field('tid').value = '27';
+  type(f.field('tid'), '27');
   f.field('confirm').click();
   await until(() => f.field('error')?.textContent.includes('标签'));
-  f.field('tags').value = '标签';
+  type(f.field('tags'), '标签');
   type(f.field('desc'), '{clipper}');
-  f.field('clipper').value = '';
+  type(f.field('clipper'), '');
   f.field('confirm').click();
   await until(() => f.field('error')?.textContent.includes('占位符'));
   assert.ok(!f.calls.some(([path, options]) => path === '/covers' || (path === '/submissions' && options.method)));
@@ -496,7 +504,7 @@ test('the new scheduled collection wins over yesterday’s published collection 
   await until(() => !f.field('confirm').disabled);
   assert.equal(f.field('target').value, '0');
   assert.match(f.field('target').selectedOptions[0].textContent, /新定时合集.*待定时/);
-  f.field('song').value = '小美满';
+  type(f.field('song'), '小美满');
   f.field('confirm').click();
   f.gate.resolve();
   await until(() => f.api.view.value.done);
@@ -509,8 +517,7 @@ test('the new scheduled collection wins over yesterday’s published collection 
 
 test('refresh keeps the selected draft by record ID and a missing target requires a new choice', t => {
   const f = fixture();
-  const host = f.w.document.createElement('div');
-  const form = f.w.fixture.createTemplateForm(host);
+  const form = f.w.fixture.createTemplateForm();
   t.after(() => {
     form.dispose();
     f.api.dispose();
@@ -529,15 +536,13 @@ test('refresh keeps the selected draft by record ID and a missing target require
   };
   const second = {...first, id: 'second', title: '第二份『歌』'};
   form.configure([collection], schedule, '成员', false, {existing: [first, second], song: '新歌'});
-  const target = host.querySelector('[data-target]');
-  target.value = '1';
-  target.dispatchEvent(new f.w.Event('change'));
+  form.setTarget('1');
   assert.equal(form.fields().append.submissionId, 'second');
   form.configure([collection], schedule, '成员', true, {existing: [second, first]});
-  assert.equal(target.value, '0');
+  assert.equal(form.state.value.target, '0');
   assert.equal(form.fields().append.submissionId, 'second');
   form.configure([collection], schedule, '成员', true, {existing: [first]});
-  assert.equal(target.value, '');
+  assert.equal(form.state.value.target, '');
   assert.throws(() => form.fields(), /明确选择投稿目标/);
 });
 
@@ -567,13 +572,12 @@ test('a cancelled or processing newest collection never silently selects the old
     f.api.actions.start();
     await until(() => !f.field('confirm').disabled);
     assert.equal(f.field('target').value, '');
-    f.field('song').value = '小美满';
+    type(f.field('song'), '小美满');
     f.field('confirm').click();
-    await until(() => f.field('error').textContent.includes('明确选择投稿目标'));
-    f.field('target').value = '0';
-    f.field('target').dispatchEvent(new f.w.Event('change'));
+    await until(() => f.field('error')?.textContent.includes('明确选择投稿目标'));
+    choose(f.field('target'), '0');
     f.field('confirm').click();
-    await until(() => f.field('error').textContent.includes('已取消或暂不可追加'));
+    await until(() => f.field('error')?.textContent.includes('已取消或暂不可追加'));
     assert.ok(!f.calls.some(([path]) => path.endsWith('/append')));
   }
 });
@@ -586,12 +590,13 @@ test('the first song starts a collection: its name fills 『』, it titles the p
   });
   f.api.actions.start();
   await until(() => !f.field('confirm').disabled);
-  f.field('template').value = '5';
-  f.field('template').dispatchEvent(new f.w.Event('change'));
+  choose(f.field('template'), '5');
+  await tick();
   // An earlier live's collection is not offered.
   assert.equal(f.field('target-label').hidden, true);
   assert.equal(f.field('song-label').hidden, false);
-  f.field('song').value = '青春纪念册';
+  type(f.field('song'), '青春纪念册');
+  await tick();
   f.field('confirm').click();
   await until(() => f.field('confirm').textContent.includes('等待上传'));
   f.gate.resolve();
@@ -621,15 +626,15 @@ test('later songs of the live go into its collection without covers or archive f
   assert.equal(f.field('target').value, '');
   assert.equal(f.field('archive').hidden, false);
   // Switching to an empty-titled template and back to appending must not leave a blocking required field.
-  f.field('template').value = '6';
-  f.field('template').dispatchEvent(new f.w.Event('change'));
-  f.field('target').value = '0';
-  f.field('target').dispatchEvent(new f.w.Event('change'));
+  choose(f.field('template'), '6');
+  await tick();
+  choose(f.field('target'), '0');
+  await tick();
   assert.equal(f.field('title').disabled, true);
   assert.equal(root(f).querySelector('form').checkValidity(), true);
   f.field('confirm').click();
-  await until(() => f.field('error').textContent.includes('歌名'));
-  f.field('song').value = '朋友的酒';
+  await until(() => f.field('error')?.textContent.includes('歌名'));
+  type(f.field('song'), '朋友的酒');
   f.field('confirm').click();
   await until(() => f.field('confirm').textContent.includes('等待上传'));
   f.gate.resolve();
@@ -664,30 +669,42 @@ test('inline tags keep focus, ignore IME confirmation, deduplicate pasted tags a
   await until(() => !f.field('confirm').disabled);
   const add = f.root.querySelector('[aria-label="添加标签"]');
   add.click();
+  await tick();
   const input = f.field('tags');
   type(input, '中文');
+  await tick();
   const key = (key, options = {}) =>
     input.dispatchEvent(new f.w.KeyboardEvent('keydown', {key, bubbles: true, cancelable: true, ...options}));
   key('Enter', {isComposing: true});
+  await tick();
   assert.equal(f.field('tag-count').textContent, '1/12');
   key('Enter');
+  await tick();
   assert.equal(f.root.activeElement, input);
   assert.equal(input.hidden, false);
   assert.equal(input.value, '');
   assert.equal(f.field('tag-count').textContent, '2/12');
   type(input, '中文，甲 乙,丙');
+  await tick();
   key(',');
+  await tick();
   assert.equal(f.field('tag-count').textContent, '5/12');
   type(input, '未保存');
+  await tick();
   key('Escape');
+  await tick();
   assert.equal(f.root.activeElement, add);
   assert.equal(f.field('tag-count').textContent, '5/12');
   add.click();
+  await tick();
   type(input, Array.from({length: 12}, (_, i) => `标签${i}`).join(','));
+  await tick();
   key('Enter');
+  await tick();
   assert.equal(f.field('tag-count').textContent, '12/12');
   assert.equal(add.disabled, true);
   f.root.querySelector('[aria-label="删除标签 中文"]').click();
+  await tick();
   assert.equal(f.field('tag-count').textContent, '11/12');
   assert.equal(add.disabled, false);
   assert.equal(
@@ -710,12 +727,15 @@ test('bumper removal and custom part titles survive hiding and submitting withou
   assert.equal(f.field('part-count').textContent, '共 2P');
   f.field('part-title').focus();
   type(f.field('part-title'), '分P {clipper}');
+  await tick();
   f.field('title').focus();
   type(f.field('title'), '更改稿件标题');
+  await tick();
   assert.equal(f.field('part-title').value, '分P 成员');
   f.field('remove-bumper').click();
   f.api.actions.close();
   f.api.actions.start();
+  await tick();
   assert.equal(f.field('bumper-row').hidden, true);
   assert.equal(f.field('part-count').textContent, '共 1P');
   assert.equal(
@@ -740,6 +760,7 @@ test('manually adding a bumper sends its edited title as a deferred preset, and 
   f.api.actions.start();
   await until(() => !f.field('confirm').disabled);
   f.field('add-bumper').click();
+  await tick();
   assert.equal(f.field('add-bumper').hidden, true);
   type(f.field('bumper-title'), '');
   f.field('confirm').click();
@@ -770,12 +791,15 @@ test('Beijing quick scheduling is visible outside advanced settings and finishes
   await until(() => !f.field('confirm').disabled);
   assert.equal(f.field('schedule-picker').closest('details'), null);
   f.root.querySelector('[data-preset="07:17"]').click();
-  assert.equal(f.field('scheduleAt').value, '2026-11-16T07:17');
+  await tick();
+  assert.equal(f.api.form.state.value.scheduleAt, '2026-11-16T07:17');
   assert.match(f.root.querySelector('.schedule-trigger').textContent, /明天 07:17/);
   f.field('schedule-clear').click();
-  assert.equal(f.field('scheduleAt').value, '');
+  await tick();
+  assert.equal(f.api.form.state.value.scheduleAt, '');
   f.root.querySelector('[data-preset="10 分钟"]').click();
-  assert.equal(f.field('scheduleAt').value, '2026-11-15T08:10:00');
+  await tick();
+  assert.equal(f.api.form.state.value.scheduleAt, '2026-11-15T08:10:00');
   f.field('confirm').click();
   f.gate.resolve();
   await until(() => f.field('continue'));
@@ -791,6 +815,7 @@ test('Beijing quick scheduling is visible outside advanced settings and finishes
     'does not poll for a BV before the scheduled time',
   );
   f.field('continue').click();
+  await tick();
   assert.equal(f.root.querySelector('form').hidden, true);
 });
 
@@ -804,37 +829,49 @@ test('custom scheduling validates the future window, supports calendar keys, and
   f.api.actions.start();
   await until(() => !f.field('confirm').disabled);
   f.root.querySelector('[data-preset="11:30"]').click();
+  await tick();
   const trigger = f.root.querySelector('.schedule-trigger');
   trigger.click();
+  await tick();
   const popup = f.root.querySelector('.schedule-popover');
   assert.equal(popup.hidden, false);
   assert.equal(f.root.querySelector('[data-day="2026-11-14"]').disabled, true);
   f.root.querySelector('[data-day="2026-11-16"]').click();
+  await tick();
   f.root.activeElement.dispatchEvent(
     new f.w.KeyboardEvent('keydown', {key: 'ArrowRight', bubbles: true, cancelable: true}),
   );
+  await tick();
   assert.equal(f.root.activeElement.dataset.day, '2026-11-17');
   popup.dispatchEvent(new f.w.KeyboardEvent('keydown', {key: 'Escape', bubbles: true, cancelable: true}));
+  await tick();
   assert.equal(popup.hidden, true);
-  assert.equal(f.field('scheduleAt').value, '2026-11-15T11:30');
+  assert.equal(f.api.form.state.value.scheduleAt, '2026-11-15T11:30');
   trigger.click();
+  await tick();
   const hour = f.root.querySelector('[aria-label="小时"]');
   type(hour, '07');
+  await tick();
   assert.equal(f.field('schedule-apply').disabled, true);
   type(hour, '12');
+  await tick();
   f.root.querySelector('[aria-label="分钟"]').focus();
   type(f.root.activeElement, '17');
+  await tick();
   f.root.activeElement.dispatchEvent(new f.w.KeyboardEvent('keydown', {key: 'Enter', bubbles: true, cancelable: true}));
+  await tick();
   assert.equal(popup.hidden, true);
-  assert.equal(f.field('scheduleAt').value, '2026-11-15T12:17');
+  assert.equal(f.api.form.state.value.scheduleAt, '2026-11-15T12:17');
   assert.equal(
     f.calls.some(([path]) => path === '/covers'),
     false,
     'clock confirmation never submits the archive',
   );
   trigger.click();
+  await tick();
   f.field('schedule-cancel').click();
-  assert.equal(f.field('scheduleAt').value, '');
+  await tick();
+  assert.equal(f.api.form.state.value.scheduleAt, '');
 });
 
 test('cover presets save only style, prevent duplicates, persist, rename and delete while keeping this cover text', async t => {

@@ -1,4 +1,5 @@
-import {options, render} from 'preact';
+import {render} from 'preact';
+import {useEffect, useRef} from 'preact/hooks';
 import {Icon} from './icon.jsx';
 import {Library} from './library.jsx';
 import {Editor} from './editor.jsx';
@@ -233,8 +234,20 @@ function LoginGate({studioUrl, hidden}) {
   );
 }
 
-function Panel({store, actions, preview, members, studioUrl, feedback}) {
+function Panel({store, actions, preview, members, studioUrl, feedback, screenshotShortcut, onShortcutConflict}) {
   const loggedOut = preview && !store.identity.value;
+  const page = store.page.value,
+    memberId = store.member.value?.id;
+  const bodyRef = useRef(null),
+    libraryScroll = useRef(0),
+    previousMember = useRef(memberId);
+  if (previousMember.current !== memberId) {
+    previousMember.current = memberId;
+    libraryScroll.current = 0;
+  }
+  useEffect(() => {
+    if (bodyRef.current) bodyRef.current.scrollTop = page === 'library' ? libraryScroll.current : 0;
+  }, [page, memberId]);
   return (
     <section
       id="panel"
@@ -243,7 +256,13 @@ function Panel({store, actions, preview, members, studioUrl, feedback}) {
       data-logged-out={loggedOut ? '' : undefined}
     >
       <Header store={store} actions={actions} preview={preview} loggedOut={loggedOut} feedback={feedback} />
-      <div id="body">
+      <div
+        id="body"
+        ref={bodyRef}
+        onScroll={event => {
+          if (store.page.peek() === 'library') libraryScroll.current = event.currentTarget.scrollTop;
+        }}
+      >
         {preview && <LoginGate studioUrl={studioUrl} hidden={!loggedOut} />}
         <div class="pages" hidden={loggedOut}>
           <Library store={store} actions={actions} members={members} />
@@ -252,7 +271,13 @@ function Panel({store, actions, preview, members, studioUrl, feedback}) {
           <Feedback store={store} actions={actions} />
         </div>
       </div>
-      <Settings store={store} actions={actions} preview={preview} />
+      <Settings
+        store={store}
+        actions={actions}
+        preview={preview}
+        screenshotShortcut={screenshotShortcut}
+        onShortcutConflict={onShortcutConflict}
+      />
       {feedback && <FeedbackSheet store={store} actions={actions} />}
       <WindowResizeHandles />
     </section>
@@ -260,9 +285,6 @@ function Panel({store, actions, preview, members, studioUrl, feedback}) {
 }
 
 export function mountApp(root, props) {
-  // Controllers read the DOM right after changing state (focus, scroll, element visibility),
-  // so the panel renders synchronously instead of on the next microtask.
-  options.debounceRendering = callback => callback();
   render(
     <>
       <Launcher {...props} />

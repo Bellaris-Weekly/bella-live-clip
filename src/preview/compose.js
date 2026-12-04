@@ -64,9 +64,8 @@ export function createComposer({
   diagnostics = quiet,
   pageUrl = () => location.href,
 }) {
-  const view = signal({open: false, canStart: false});
-  const host = id => root.getElementById(id);
-  const templateForm = createTemplateForm(host('composeForm'));
+  const view = signal({open: false, canStart: false, locked: true});
+  const templateForm = createTemplateForm();
   const transport = createUploadTransport(gmRequest);
   const cover = createCover({get, set});
   let current,
@@ -445,7 +444,10 @@ export function createComposer({
   // The sheet stays mounted; only the start button depends on the editor.
   function refresh() {
     if (current) render(current);
-    else view.value = {...view.value, canStart: canStart()};
+    else {
+      const next = canStart();
+      if (view.peek().canStart !== next) view.value = {...view.peek(), canStart: next};
+    }
   }
   const beforeUnload = event => {
     if (active() && !current.cancelled) {
@@ -469,7 +471,9 @@ export function createComposer({
   window.addEventListener('paste', paste);
   // The browser blocks a submit with an invalid field before our handler runs; record which one.
   const invalid = event => {
-    const field = event.target?.attributes?.[0]?.name?.replace(/^data-/, '') || event.target?.tagName;
+    const field =
+      [...(event.target?.attributes || [])].find(attr => attr.name.startsWith('data-'))?.name.slice(5) ||
+      event.target?.tagName;
     diagnostics.event(
       'clip_confirm_blocked',
       {...(current ? describeOwn(current) : {pageUrl: pageUrl()}), level: 'warn', facts: {field}},
@@ -480,6 +484,7 @@ export function createComposer({
   return {
     view,
     cover,
+    form: templateForm,
     actions: {
       start: () => void start(),
       confirm: () => void confirm(),

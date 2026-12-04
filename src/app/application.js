@@ -1,4 +1,4 @@
-import {batch, effect} from '@preact/signals';
+import {batch, effect, untracked} from '@preact/signals';
 import {createComposer} from '../preview/compose.js';
 import {createMarksSession} from '../preview/marks-session.js';
 import {MarkPins, MarksPanel, MiniMarks} from '../ui/marks.jsx';
@@ -19,9 +19,7 @@ import {createDiagnosticReporter} from '../services/diagnostics.js';
 import {createLibraryLoader} from './library-loader.js';
 import {createRecordingUpdater} from './recording-updater.js';
 import {createPanelWindow} from './panel-window.js';
-import {bindShortcut} from './shortcut-field.js';
-import {bindScreenshotShortcut} from '../ui/screenshot-shortcut.js';
-import {formatShortcut} from '../ui/shortcuts.js';
+import {createShortcut} from './shortcut-field.js';
 import {bindEditorInput} from './editor-input.js';
 import {createExportActions} from './export-actions.js';
 import {createSubmissionService} from '../services/submission.js';
@@ -36,10 +34,10 @@ import {createDanmakuPreview} from '../danmaku/preview.js';
 import {createPlayback, bindVideoControls} from '../media/playback.js';
 import {createThumbnails} from '../media/thumbnails.js';
 import {sharePlaylists} from '../services/shared-playlists.js';
-import {estimateRecordingRate, estimateSelectionBytes} from '../media/recording-estimate.js';
+import {estimateRecordingRate, estimateSelectionBytes, estimateSubmissionBytes} from '../media/recording-estimate.js';
 import {MEMBERS, hasSchedule, roomIdFromUrl} from '../domain/records.js';
 import {clamp} from '../shared/math.js';
-import {formatDuration, formatTimeRange, formatDate, formatBytes, formatTime} from '../shared/format.js';
+import {formatDuration, formatTimeRange, formatBytes, formatTime} from '../shared/format.js';
 
 export function createApp({
   api,
@@ -77,12 +75,17 @@ export function createApp({
   const store = createStore({
     member: MEMBERS.find(m => m.room === room) || MEMBERS.find(m => m.id === get('member', 'bella')) || MEMBERS[0],
     exportMode: exportModes.live,
+    observedRoute: parseSubmissionUrl(readPageUrl())?.key ?? null,
   });
   if (preview) {
     store.identity.value = studio.identity();
     studio.subscribe(() => (store.identity.value = studio.identity()));
   }
   const isOpen = () => store.open.value;
+  const currentRecord = () => store.record.value;
+  const isReady = () => store.ready.value;
+  const isSubmission = () => currentRecord()?.kind === 'submission';
+  const member = () => store.member.value;
   // The open record's member (or the chosen one in the list) tints the brand mark and dates.
   effect(() => {
     const owner = MEMBERS.find(m => m.room === Number(store.record.value?.room)) || store.member.value;
@@ -90,35 +93,28 @@ export function createApp({
   });
   let player = null,
     playerKind = null,
-    loadedRoute = null,
-    observedRoute = parseSubmissionUrl(readPageUrl())?.key,
     jobKind = null,
     pendingRoute = false,
-    submissionThumbnails = false;
-  let record = null,
+    submissionThumbnails = false,
     initialized = false,
     controller = null,
-    ready = false,
-    libraryScroll = 0,
     playbackTotal = 0,
     estimate = null,
     recordingController = null,
     recordingPlan = null,
     estimateState = 'loading',
     clipSelection = null,
-    previewDiagnostic = null;
-  // Each stream is one recorded segment (a new one starts after a disconnect); the editor works on one at a time.
-  let recordStreams = [],
-    segments = [],
-    segmentIndex = 0;
-  const isSubmission = () => record?.kind === 'submission';
-  const member = () => store.member.value;
+    previewDiagnostic = null,
+    // Each stream is one recorded segment (a new one starts after a disconnect); the editor works on one at a time.
+    recordStreams = [];
   const metadata = readScriptMetadata(metadataText);
   const versionControl = createVersionControl({
     state: store.version,
     metadata,
     check: createUpdateChecker({request: api.request, metadata}),
   });
+  const modeKind = () => (isSubmission() ? 'submission' : 'live'),
+    exportMode = () => exportModes[modeKind()];
   const actions = {
     launch: () => {
       if (!panelWindow.launcherDragged()) isOpen() ? close() : void open();
@@ -133,30 +129,24 @@ export function createApp({
     selectMember(next) {
       store.member.value = next;
       set('member', next.id);
-      libraryScroll = 0;
       void library();
     },
-    openRecord(next) {
-      libraryScroll = $('body').scrollTop;
-      void enterRecord(next);
-    },
+    openRecord: next => void enterRecord(next),
     cancel() {
-      if (exporter.stopWhole()) {
-        controls();
-        status('正在保存…');
-      } else controller?.abort();
+      if (exporter.stopWhole()) status('正在保存…');
+      else controller?.abort();
     },
     download: () => (store.whole.value ? exporter.exportWhole() : exporter.exportSelected()),
     setWhole(whole) {
       store.whole.value = whole;
+      const activeSegment = store.segments.value[store.segmentIndex.value];
       if (whole) {
         clipSelection = timeline.getSelection();
-        timeline.setSelection({...segments[segmentIndex]}, true);
+        timeline.setSelection({start: activeSegment.start, end: activeSegment.end}, true);
       } else {
         timeline.setSelection(clipSelection ?? timeline.getSelection(), true);
         clipSelection = null;
       }
-      controls();
     },
     setExportMode(mode) {
       const kind = modeKind();
@@ -166,7 +156,7 @@ export function createApp({
       updateExportSummary();
     },
     selectSegment: index => {
-      if (index !== segmentIndex) selectSegment(index);
+      if (index !== store.segmentIndex.value) selectSegment(index);
     },
     togglePlayback: () => activePlayback()?.toggle(),
     playSelection: () => player.playSelection(),
@@ -179,21 +169,39 @@ export function createApp({
     versionClick: event => versionControl.click(event),
     versionKey: event => versionControl.key(event),
     logout: () => studio.logout(),
-    sendFeedback: (kind, message) =>
-      diagnostics.feedback(kind, message, {
+    sendFeedback: (kind, message) => {
+      const record = currentRecord();
+      return diagnostics.feedback(kind, message, {
         pageUrl: readPageUrl(),
         mode: record ? exportMode() : undefined,
         record,
         selection: record ? timeline.getSelection() : undefined,
         user: store.identity.value?.name,
-      }),
+      });
+    },
   };
-  mountApp(root, {store, actions, preview, members: MEMBERS, studioUrl: STUDIO, feedback: diagnostics.canFeedback});
+  const onShortcutConflict = () => toast(store, '快捷键已被占用');
+  store.panelShortcut.value = createShortcut({
+    get,
+    set,
+    onPress: () => (isOpen() ? close() : void open()),
+    shared: screenshotShortcut,
+    onConflict: onShortcutConflict,
+    ...(preview ? {accepts: value => marks?.acceptsPanelShortcut(value) ?? true} : {}),
+  });
+  mountApp(root, {
+    store,
+    actions,
+    preview,
+    members: MEMBERS,
+    studioUrl: STUDIO,
+    feedback: diagnostics.canFeedback,
+    screenshotShortcut,
+    onShortcutConflict,
+  });
   const $ = id => root.getElementById(id),
     video = $('fullVideo');
   const unbindPreviewCorners = bindPreviewCorners($('playerWrap'));
-  const modeKind = () => (isSubmission() ? 'submission' : 'live'),
-    exportMode = () => exportModes[modeKind()];
   const schedules = new ScheduleService(api.request);
   const libraries = createLibraryLoader({
     api,
@@ -218,7 +226,8 @@ export function createApp({
     if (capturingScreenshot) return;
     capturingScreenshot = true;
     try {
-      const targetVideo = ready ? player.getScreenshotVideo() : null;
+      const record = currentRecord();
+      const targetVideo = isReady() ? player.getScreenshotVideo() : null;
       const fileName = formatScreenshotFileName(new Date(), {
         streamerName: isSubmission() ? record.uploader || record.title : record?.member,
         roomId: record?.room,
@@ -237,7 +246,7 @@ export function createApp({
     updateClock(t);
   };
   // Frame-exact tools work on recordings; the submission player has no frame clock.
-  const framesReady = () => ready && !controller && playerKind === 'live';
+  const framesReady = () => isReady() && !controller && playerKind === 'live';
   async function stepFrame(direction) {
     if (!framesReady()) return;
     try {
@@ -256,7 +265,7 @@ export function createApp({
     const frame = await player.captureFrame();
     timeline.setCurrent(frame.time);
     updateClock(frame.time);
-    return {...frame, key: record.key};
+    return {...frame, key: currentRecord().key};
   }
   async function setCover() {
     if (!preview || !framesReady()) return;
@@ -271,7 +280,8 @@ export function createApp({
   const playback = createPlayback(video, status, {
     // At the open end HLS waits for the next fragment and preserves pause/play intent.
     getRange: () =>
-      ready && !(record?.live && store.whole.value && segmentIndex === segments.length - 1)
+      isReady() &&
+      !(currentRecord()?.live && store.whole.value && store.segmentIndex.value === store.segments.value.length - 1)
         ? timeline.getSelection()
         : null,
     position: () => player?.position() ?? 0,
@@ -329,7 +339,7 @@ export function createApp({
     request: mediaApi.request,
     metadataRequest: submissionRequest,
     createStoryboard: ({submission}) => storyboardFor(submission),
-    locate: (time, signal) => recordingPlan?.locate(record.start, time, signal) ?? null,
+    locate: (time, signal) => recordingPlan?.locate(currentRecord().start, time, signal) ?? null,
   });
   let scrubReturnTime = null,
     wholeBeforeScrub = false;
@@ -340,7 +350,9 @@ export function createApp({
     selectionElement: $('selection'),
     playhead: $('playhead'),
     ticks: $('ticks'),
-    onRange: range => editorInput?.renderRange(range),
+    onRange: range => {
+      store.selection.value = {...range};
+    },
     onFrameStep: direction => {
       if (playerKind !== 'live') return false;
       void stepFrame(direction);
@@ -367,7 +379,6 @@ export function createApp({
         if (wholeBeforeScrub && !store.whole.value) {
           store.whole.value = true;
           updateExportSummary();
-          controls();
         }
       }
       if (commitPosition && !canceled) scrubReturnTime = null;
@@ -382,10 +393,7 @@ export function createApp({
       danmakuPreview.setScrubbing(false);
     },
     onSelection: (selection, source) => {
-      if (source === 'edit' && store.whole.value) {
-        store.whole.value = false;
-        controls();
-      }
+      if (source === 'edit' && store.whole.value) store.whole.value = false;
       if (preview) composer?.clearMark();
       updateExportSummary(selection);
       activePlayback()?.check();
@@ -395,7 +403,7 @@ export function createApp({
         const previous = store.view.peek();
         if (previous.start !== view.start || previous.end !== view.end)
           store.view.value = {start: view.start, end: view.end};
-        store.zoom.value = $('timeline').dataset.zoom;
+        if (motion?.zoom !== undefined) store.zoom.value = motion.zoom;
       });
       if (!isSubmission() || submissionThumbnails) thumbnails.update(view, motion);
     },
@@ -404,8 +412,8 @@ export function createApp({
     api: mediaApi,
     onUpdate: applyStreams,
     canRefresh: () =>
-      ready &&
-      record?.live &&
+      isReady() &&
+      currentRecord()?.live &&
       store.page.value === 'edit' &&
       !controller &&
       isOpen() &&
@@ -427,7 +435,7 @@ export function createApp({
       status,
       onStreams: applyStreams,
       onReady: owner => {
-        if (owner.key === record?.key) startBackgroundPreview();
+        if (owner.key === currentRecord()?.key) startBackgroundPreview();
       },
       onError: error => {
         previewDiagnostic?.fail(error, recordingController?.signal);
@@ -449,7 +457,7 @@ export function createApp({
             getVideo: () =>
               document.querySelector('.bpx-player-container video, .bilibili-player-video video') ??
               document.querySelector('video'),
-            isCurrent: () => parseSubmissionUrl(readPageUrl())?.key === loadedRoute,
+            isCurrent: () => parseSubmissionUrl(readPageUrl())?.key === store.loadedRoute.peek(),
             getRange: () => timeline.getSelection(),
             onState: () => syncPlayback(),
             createPreview: storyboardFor,
@@ -460,15 +468,16 @@ export function createApp({
     (store.paused.value = playerKind === 'submission' ? player.isPaused() : video.paused || video.ended);
   for (const event of ['play', 'pause', 'ended', 'emptied']) video.addEventListener(event, syncPlayback);
   function updateExportSummary(selection = timeline.getSelection()) {
+    const record = currentRecord();
+    if (!record) return;
     // Both the timeline and the whole-download action refer to the active segment.
     const whole = store.whole.value && !isSubmission();
-    const range = whole && segments.length ? segments[segmentIndex] : selection;
+    const segments = store.segments.value;
+    const range = whole && segments.length ? segments[store.segmentIndex.value] : selection;
     store.duration.value = formatDuration(range.end - range.start);
     if (isSubmission()) {
-      const rate = record.media.video.bandwidth + (record.media.audio?.bandwidth || 0);
-      store.estimate.value = rate
-        ? `约 ${formatBytes((rate * (selection.end - selection.start)) / 8)}`
-        : '大小暂不可用';
+      const bytes = estimateSubmissionBytes(record, selection);
+      store.estimate.value = bytes ? `约 ${formatBytes(bytes)}` : '大小暂不可用';
       return;
     }
     store.estimate.value = estimate
@@ -494,11 +503,20 @@ export function createApp({
     })();
   }
   function startBackgroundPreview() {
-    if (backgroundStarted || !ready || isSubmission() || !recordingPlan) return;
+    if (backgroundStarted || !isReady() || isSubmission() || !recordingPlan) return;
     backgroundStarted = true;
     thumbnails.resume();
     thumbnails.sweep(player.position());
     startEstimate(recordingPlan, recordingController.signal);
+  }
+  function setSegments(owner, streams, total) {
+    // Only advertise generated footage, including when the last live segment
+    // lags behind wall time or a disconnect creates a new segment.
+    store.segments.value = streams.map(stream => {
+      const start = clamp(stream.start_time - owner.start, 0, total),
+        end = clamp(stream.end_time - owner.start, 0, total);
+      return {start, end, label: formatTimeRange(start, end, '–')};
+    });
   }
   function applyStreams(parts) {
     const next = player.extend(parts);
@@ -513,18 +531,18 @@ export function createApp({
       if (old?.stream === part.stream && part.end_time > old.end_time) playlists.invalidate(part.stream);
     }
     const previousEstimate = estimate,
-      previousClocks = recordingPlan?.clocks;
+      previousClocks = recordingPlan?.clocks,
+      record = currentRecord();
     recordingController?.abort();
     recordingController = new AbortController();
     recordStreams = next.streams;
     playbackTotal = next.total;
-    segments = segmentBounds(record, recordStreams, playbackTotal);
+    setSegments(record, recordStreams, playbackTotal);
     recordingPlan = new RecordingPlan(mediaApi, recordStreams, recordingController.signal, previousClocks);
     estimate = null;
     estimateState = 'loading';
     thumbnails.setStreams(recordStreams);
-    timeline.extend(segments[segmentIndex].end, {whole: store.whole.value});
-    renderSegments();
+    timeline.extend(store.segments.value[store.segmentIndex.value].end, {whole: store.whole.value});
     if (preview) void marks?.refresh();
     updateClock(player.position());
     updateExportSummary();
@@ -532,34 +550,37 @@ export function createApp({
   }
   // The timeline is locked whenever its range cannot change.
   effect(() => timeline.lock(store.busy.value || !store.ready.value));
-  function controls() {
-    const route = parseSubmissionUrl(readPageUrl());
-    batch(() => {
-      store.currentVideo.value = Boolean(route) && !(store.page.value === 'edit' && loadedRoute === route.key);
-      store.busy.value = Boolean(controller);
-      store.ready.value = ready;
-      store.stopping.value = exporter.stopping();
-    });
-    if (preview) composer?.refresh();
-  }
 
+  function setRecord(next) {
+    batch(() => {
+      store.record.value = next;
+      if (next) store.exportMode.value = exportModes[next.kind === 'submission' ? 'submission' : 'live'];
+    });
+  }
   function showPage(next) {
-    store.page.value = next;
-    $('body').scrollTop = next === 'library' ? libraryScroll : 0;
-    controls();
+    batch(() => {
+      store.observedRoute.value = parseSubmissionUrl(readPageUrl())?.key ?? null;
+      store.page.value = next;
+    });
   }
   async function job(action, kind = 'load', details = {}) {
     if (!allowed() || controller) return;
     const own = new AbortController();
-    const diagnostic = diagnostics.begin(details.action || kind, {pageUrl: readPageUrl(), record, ...details});
+    const diagnostic = diagnostics.begin(details.action || kind, {
+      pageUrl: readPageUrl(),
+      record: currentRecord(),
+      ...details,
+    });
     controller = own;
     jobKind = kind;
-    store.progress.value = kind === 'export' ? NaN : null;
+    batch(() => {
+      store.busy.value = true;
+      store.progress.value = kind === 'export' ? NaN : null;
+    });
     if (kind === 'export') {
       updater.stop();
       window.addEventListener('beforeunload', holdPage);
     }
-    controls();
     try {
       await action(own.signal, diagnostic);
       diagnostic.finish?.();
@@ -571,10 +592,13 @@ export function createApp({
       window.removeEventListener('beforeunload', holdPage);
       controller = null;
       jobKind = null;
-      exporter.reset();
-      controls();
+      batch(() => {
+        store.busy.value = false;
+        exporter.reset();
+      });
       if (preview) void marks?.refresh(true);
-      if (kind === 'export' && record?.live && ready && isOpen()) updater.start(record);
+      const record = currentRecord();
+      if (kind === 'export' && record?.live && isReady() && isOpen()) updater.start(record);
       if (pendingRoute) {
         pendingRoute = false;
         if (isOpen()) void currentVideo();
@@ -592,7 +616,6 @@ export function createApp({
     updater.stop();
     scheduleController?.abort();
     scheduleController = null;
-    store.libraryNote.value = '';
     recordingController?.abort();
     recordingController = null;
     recordingPlan = null;
@@ -602,23 +625,24 @@ export function createApp({
     estimate = null;
     estimateState = 'loading';
     backgroundStarted = false;
-    record = null;
-    store.record.value = null;
-    ready = false;
     playbackTotal = 0;
     clipSelection = null;
     recordStreams = [];
-    segments = [];
-    segmentIndex = 0;
-    renderSegments();
-    store.whole.value = false;
+    batch(() => {
+      store.libraryNote.value = '';
+      store.record.value = null;
+      store.ready.value = false;
+      store.segments.value = [];
+      store.segmentIndex.value = 0;
+      store.whole.value = false;
+      store.downloads.value = [];
+    });
     timeline.stop();
     player?.clear();
     thumbnails.clear();
     playlists.clear();
     storyboard?.reader.dispose?.();
     storyboard = null;
-    clearDownloads();
     updateClock(0);
   }
   function renderCards() {
@@ -626,8 +650,8 @@ export function createApp({
     batch(() => {
       store.records.value = loaded?.records || [];
       store.libraryLoaded.value = Boolean(loaded);
+      store.observedRoute.value = parseSubmissionUrl(readPageUrl())?.key ?? null;
     });
-    controls();
   }
   function showScheduleResult(result) {
     store.libraryNote.value = [
@@ -654,23 +678,6 @@ export function createApp({
       {action: 'library_load', record: {room: selected.room}},
     );
   }
-  function showRecord() {
-    batch(() => {
-      store.record.value = record;
-      store.recordMeta.value = (
-        isSubmission()
-          ? [
-              record.uploader,
-              record.partTitle ? `P${record.part} · ${record.partTitle}` : '',
-              `导出 ${record.qualityLabel}`,
-            ]
-          : [record.member, formatDate(record.start), record.schedule?.type]
-      )
-        .filter(Boolean)
-        .join(' · ');
-      store.exportMode.value = exportMode();
-    });
-  }
   // Placing one recording takes its neighbours: it may be a restart, or their event may be taken.
   // Always holds `selected` itself, so callers can look it up by identity.
   async function relatedRecords(selected, signal) {
@@ -688,35 +695,36 @@ export function createApp({
     }
   }
   function enrichRecordType() {
-    if (!record || isSubmission() || record.schedule !== undefined || !isOpen()) return;
+    const selected = currentRecord();
+    if (!selected || isSubmission() || selected.schedule !== undefined || !isOpen()) return;
     scheduleController?.abort();
     const own = new AbortController();
     scheduleController = own;
-    const selected = record;
     void (hasSchedule(selected.room) ? relatedRecords(selected, own.signal) : Promise.resolve([selected]))
       .then(records => schedules.enrich(records, {signal: own.signal}))
       .then(result => {
-        if (own.signal.aborted || record !== selected || store.page.value !== 'edit') return;
-        record = result.records[0];
-        showRecord();
+        if (own.signal.aborted || currentRecord() !== selected || store.page.value !== 'edit') return;
+        setRecord(result.records[0]);
       })
       .catch(() => {});
   }
   async function loadRecord(next, signal) {
     usePlayer('live');
-    record = next;
     previewDiagnostic = diagnostics.begin('preview', {pageUrl: readPageUrl(), record: next});
-    loadedRoute = null;
-    showPage('edit');
-    showRecord();
+    batch(() => {
+      store.loadedRoute.value = null;
+      setRecord(next);
+      showPage('edit');
+    });
     enrichRecordType();
     status('正在加载录像…');
-    const {total, streams} = await player.load(record, signal);
+    const {total, streams} = await player.load(next, signal);
     if (preview) signal.throwIfAborted();
     playbackTotal = total;
     updateClock(0);
     recordingController = new AbortController();
     recordingPlan = new RecordingPlan(mediaApi, streams, recordingController.signal);
+    const record = currentRecord();
     danmakuPreview.setSource({
       record,
       part: record.live ? streams.at(-1) : streams[0],
@@ -727,47 +735,28 @@ export function createApp({
     // (such as size estimates) starts after the first video frame.
     void recordingPlan.loadPart(record.live ? streams.length - 1 : 0).catch(() => {});
     recordStreams = streams;
-    segments = segmentBounds(record, streams, total);
+    setSegments(record, streams, total);
     thumbnails.load(record, streams, {defer: true, onFrames: () => player.refreshStill?.()});
     store.whole.value = Boolean(record.live);
-    selectSegment(record.live ? segments.length - 1 : 0);
-    ready = true;
+    selectSegment(record.live ? store.segments.value.length - 1 : 0);
+    store.ready.value = true;
     player.refreshStill?.();
-    $('editPage').focus({preventScroll: true});
     updater.start(record);
     if (preview) void marks?.refresh();
   }
-  function segmentBounds(owner, streams, total) {
-    // Only advertise generated footage, including when the last live segment
-    // lags behind wall time or a disconnect creates a new segment.
-    return streams.map(stream => ({
-      start: clamp(stream.start_time - owner.start, 0, total),
-      end: clamp(stream.end_time - owner.start, 0, total),
-    }));
-  }
-  function renderSegments() {
-    batch(() => {
-      store.segments.value = segments.map(bounds => ({
-        ...bounds,
-        label: formatTimeRange(bounds.start, bounds.end, '–'),
-      }));
-      store.segmentIndex.value = segmentIndex;
-    });
-    controls();
-  }
   function selectSegment(index) {
-    const bounds = segments[index];
-    segmentIndex = index;
+    const bounds = store.segments.value[index];
+    store.segmentIndex.value = index;
     player.pause();
-    timeline.reset(bounds);
+    timeline.reset({start: bounds.start, end: bounds.end});
     clipSelection = null;
     seekTo(bounds.start);
-    renderSegments();
   }
   // Keeps the selection and position. Only a recording that never opened starts over.
   async function refreshRecording() {
+    const record = currentRecord();
     if (!allowed() || !record) return;
-    if (!ready) {
+    if (!isReady()) {
       await enterRecord(record);
       return;
     }
@@ -824,36 +813,38 @@ export function createApp({
     await job(
       async (signal, diagnostic) => {
         leavePage();
-        loadedRoute = null;
+        store.loadedRoute.value = null;
         offline('暂时无法打开当前视频', '正在加载…');
         showPage('offline');
         try {
           const next = await submissions.load(url, {signal});
           signal.throwIfAborted();
           usePlayer('submission');
-          record = next;
-          showPage('edit');
-          showRecord();
-          loadedRoute = route.key;
-          const {total} = await player.load(record, signal);
+          batch(() => {
+            setRecord(next);
+            store.loadedRoute.value = route.key;
+            showPage('edit');
+          });
+          const {total} = await player.load(next, signal);
           signal.throwIfAborted();
           playbackTotal = total;
-          thumbnails.load(record, []);
+          thumbnails.load(next, []);
           timeline.reset(total);
-          ready = true;
+          store.ready.value = true;
           timeline.setCurrent(player.position());
           updateClock(player.position());
           if (!isOpen()) player.suspend();
-          $('editPage').focus({preventScroll: true});
         } catch (error) {
           if (signal.aborted) throw error;
           diagnostic.fail(error, signal);
-          loadedRoute = null;
-          ready = false;
+          batch(() => {
+            store.loadedRoute.value = null;
+            store.ready.value = false;
+            showPage('offline');
+            offline('暂时无法打开当前视频', error.message);
+            status(error.message, true);
+          });
           player?.clear();
-          showPage('offline');
-          offline('暂时无法打开当前视频', error.message);
-          status(error.message, true);
         }
       },
       'load',
@@ -863,13 +854,12 @@ export function createApp({
   function checkCurrentVideo() {
     if (!allowed()) return;
     const route = parseSubmissionUrl(readPageUrl()),
-      key = route?.key;
-    if (key === observedRoute) {
+      key = route?.key ?? null;
+    if (key === store.observedRoute.peek()) {
       if (playerKind === 'submission' && isOpen()) player.refresh();
       return;
     }
-    observedRoute = key;
-    controls();
+    store.observedRoute.value = key;
     if (!route || !isOpen()) return;
     if (controller) {
       if (jobKind === 'load') {
@@ -888,8 +878,8 @@ export function createApp({
     if (playerKind === 'submission') player.resume();
     void versionControl.refresh();
     const route = parseSubmissionUrl(readPageUrl());
-    observedRoute = route?.key;
-    if (route && (!initialized || loadedRoute !== route.key)) {
+    store.observedRoute.value = route?.key ?? null;
+    if (route && (!initialized || store.loadedRoute.value !== route.key)) {
       initialized = true;
       await currentVideo();
       return;
@@ -910,7 +900,8 @@ export function createApp({
         .catch(() => {});
     } else if (store.page.value === 'edit') {
       enrichRecordType();
-      if (ready && record?.live) updater.start(record);
+      const record = currentRecord();
+      if (isReady() && record?.live) updater.start(record);
     }
   }
   function close() {
@@ -925,6 +916,7 @@ export function createApp({
     if (playerKind === 'submission') {
       player.suspend();
       thumbnails.clear();
+      const record = currentRecord();
       if (record) thumbnails.load(record, []);
       submissionThumbnails = false;
     } else playback.cancel();
@@ -938,16 +930,16 @@ export function createApp({
     mediaApi,
     timeline,
     clearDownloads,
-    refreshControls: controls,
     view: {
       progress: value => (store.progress.value = value),
       estimate: text => (store.estimate.value = text),
       saved: text => (store.downloads.value = [...store.downloads.value, text]),
+      stopping: value => (store.stopping.value = value),
     },
     session: {
-      busy: () => Boolean(controller),
-      ready: () => ready,
-      record: () => record,
+      busy: () => store.busy.value,
+      ready: isReady,
+      record: currentRecord,
       isSubmission,
       player: () => player,
       plan: () => recordingPlan,
@@ -955,8 +947,8 @@ export function createApp({
       exportMode,
       danmaku: () =>
         !isSubmission() && !store.whole.value && exportMode() === 'danmaku' ? {blacklistCache} : undefined,
-      segments: () => segments,
-      segmentIndex: () => segmentIndex,
+      segments: () => store.segments.value,
+      segmentIndex: () => store.segmentIndex.value,
       total: () => playbackTotal,
     },
   });
@@ -967,34 +959,18 @@ export function createApp({
     getPlayer: () => player,
     togglePlayback: () => activePlayback()?.toggle(),
     // While submitting, the editor underneath takes no keys.
-    isActive: () => ready && !controller && isOpen() && !composer?.view.value.open,
+    isActive: () => isReady() && !controller && isOpen() && !composer?.view.value.open,
     keys: preview ? {c: () => void setCover()} : {},
   });
-  bindShortcut({
-    root,
-    get,
-    set,
-    onPress: () => (isOpen() ? close() : void open()),
-    shared: screenshotShortcut,
-    onConflict: () => toast(store, '快捷键已被占用'),
-    ...(preview ? {accepts: value => marks?.acceptsPanelShortcut(value) ?? true} : {}),
-  });
-  if (screenshotShortcut)
-    bindScreenshotShortcut({
-      input: root.getElementById('screenshotShortcut'),
-      shortcut: screenshotShortcut,
-      format: formatShortcut,
-      onConflict: () => toast(store, '快捷键已被占用'),
-    });
   const unbindPageProgress = bindPageProgress({
     document,
     getPlayer: () => player,
     isActive: () =>
       playerKind === 'submission' &&
-      ready &&
+      isReady() &&
       (!controller || jobKind === 'export') &&
       isOpen() &&
-      parseSubmissionUrl(readPageUrl())?.key === loadedRoute,
+      parseSubmissionUrl(readPageUrl())?.key === store.loadedRoute.peek(),
   });
   const navigationTimer = setInterval(checkCurrentVideo, 500);
   window.addEventListener('popstate', checkCurrentVideo);
@@ -1004,6 +980,8 @@ export function createApp({
       marks?.dispose();
       composer?.dispose();
     }
+    store.panelShortcut.value?.dispose();
+    panelWindow.dispose();
     unbindPageProgress();
     unbindPreviewCorners();
     clearInterval(navigationTimer);
@@ -1026,9 +1004,7 @@ export function createApp({
   $('launcher').addEventListener('pointerenter', preload);
   $('launcher').addEventListener('focusin', preload);
   if (preview) {
-    // The compose sheet renders the hosts its form and cover editor are built into.
     const ui = {MarkPins, MarksPanel, MiniMarks, ComposeSheet, CoverButton, CoverPin};
-    store.extras.value = {ui};
     composer = createComposer({
       root,
       get,
@@ -1042,24 +1018,31 @@ export function createApp({
       schedules,
       blacklistCache,
       session: {
-        ready: () => allowed() && ready && !controller && !isSubmission(),
+        ready: () => allowed() && isReady() && !controller && !isSubmission(),
         pause: () => player?.pause(),
         captureFrame: selection => captureCover(selection),
         isSubmission,
         related: relatedRecords,
         whole: () => store.whole.value,
         snapshot: () => ({
-          record: {...record},
+          record: {...currentRecord()},
           selection: {...timeline.getSelection()},
           mode: exportMode(),
           streams: [...recordingPlan.streams],
-          segmentIndex,
+          segmentIndex: store.segmentIndex.value,
           estimate,
         }),
       },
     });
+    effect(() => {
+      store.identity.value;
+      store.ready.value;
+      store.busy.value;
+      store.whole.value;
+      store.record.value;
+      untracked(() => composer.refresh());
+    });
     marks = createMarksSession({
-      root,
       screenshotShortcut,
       client: studio,
       get,
@@ -1081,23 +1064,23 @@ export function createApp({
       session: {
         isOpen,
         open,
-        record: () => record,
-        ready: () => ready && !controller,
+        record: currentRecord,
+        ready: () => isReady() && !controller,
         view: () => timeline.getView(),
         clocks: () => recordingPlan.loadClocks(),
         refresh: async () => {
-          if (!ready || controller || !record?.live) return;
+          const record = currentRecord();
+          if (!isReady() || controller || !record?.live) return;
           await updater.refresh(record, recordingController.signal);
         },
         select(selection, mark) {
-          if (!allowed() || !ready || controller) return;
+          if (!allowed() || !isReady() || controller) return;
           store.whole.value = false;
           selectSegment(selection.part.index);
-          const offset = selection.part.start_time - record.start;
+          const offset = selection.part.start_time - currentRecord().start;
           timeline.setSelection({start: offset + selection.start, end: offset + selection.end}, true);
           composer.markSelected(mark);
           seekTo(offset + selection.start);
-          controls();
         },
       },
     });
@@ -1124,6 +1107,5 @@ export function createApp({
         true,
       );
   }
-  controls();
   return {open, root};
 }

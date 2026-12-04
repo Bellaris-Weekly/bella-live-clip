@@ -1,19 +1,9 @@
-import {Component} from 'preact';
 import {useLayoutEffect, useRef} from 'preact/hooks';
+import {TemplateForm} from './compose-form.jsx';
 import {Icon} from './icon.jsx';
 import {CoverEditor} from './cover.jsx';
 import {markTime} from '../preview/marks.js';
 import {formatTime} from '../shared/format.js';
-
-// The template form builds its own fields; it renders once and keeps them.
-class Host extends Component {
-  shouldComponentUpdate() {
-    return false;
-  }
-  render({id, class: className}) {
-    return <div id={id} class={className} />;
-  }
-}
 
 function Progress({label, value, name}) {
   const percent = Math.round(value * 100);
@@ -50,9 +40,8 @@ function ClipPreview({url, open}) {
 }
 
 // The second step after cutting: the whole editor area goes to the cover and the form.
-// The form host exists before the composer does: it builds its fields into it.
 export function ComposeSheet({composer}) {
-  const view = composer?.view.value || {open: false},
+  const view = composer?.view.value || {open: false, locked: true},
     actions = composer?.actions || {};
   return (
     <form
@@ -78,9 +67,8 @@ export function ComposeSheet({composer}) {
           </p>
         </div>
       </div>
-      {/* Keyed: without them the grid could take the banner's place and rebuild the form host empty. */}
       {view.stale ? (
-        <div key="stale" class="compose-stale" role="alert" data-stale>
+        <div class="compose-stale" role="alert" data-stale>
           <p>
             剪辑里的选段已改为 <b>{view.stale}</b>，正在导出的仍是原来那段。
           </p>
@@ -92,7 +80,7 @@ export function ComposeSheet({composer}) {
           </button>
         </div>
       ) : null}
-      <div key="grid" class="compose-grid">
+      <div class="compose-grid">
         <section class="compose-cover" aria-label="封面">
           {composer && <CoverEditor cover={composer.cover} disabled={view.locked} />}
         </section>
@@ -109,7 +97,7 @@ export function ComposeSheet({composer}) {
               </div>
             )}
             <fieldset disabled={view.locked} class="compose-fields">
-              <Host id="composeForm" class="form-fields" />
+              {composer && <TemplateForm form={composer.form} disabled={view.locked} />}
             </fieldset>
           </div>
           <div class="compose-foot">

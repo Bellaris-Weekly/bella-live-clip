@@ -36,11 +36,6 @@ const PATHS = {
 // Solid glyphs read better than outlines at button size.
 const FILLED = {play: 'M8 5.5v13l10-6.5z'};
 
-// Imperative form controls use the same trusted paths as Preact controls.
-export function iconMarkup(name) {
-  return `<svg class="icon-svg${FILLED[name] ? ' is-filled' : ''}" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="${FILLED[name] || PATHS[name] || ''}" /></svg>`;
-}
-
 export function Icon({name}) {
   return (
     <svg class={`icon-svg${FILLED[name] ? ' is-filled' : ''}`} viewBox="0 0 24 24" aria-hidden="true" focusable="false">

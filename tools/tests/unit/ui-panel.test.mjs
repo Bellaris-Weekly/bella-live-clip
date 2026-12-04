@@ -87,23 +87,28 @@ test('editor controls are enabled only when idle and ready, including range edit
       }
 });
 
-test('the stop button exists only while busy and locks during whole-recording shutdown', () => {
+const flush = () => new Promise(resolve => queueMicrotask(resolve));
+
+test('the stop button exists only while busy and locks during whole-recording shutdown', async () => {
   const idle = mount({state: editing()});
   assert.equal(idle.$('cancel'), null);
   const f = mount({state: editing(live, {busy: true, whole: true})});
   assert.equal(f.$('cancel').disabled, false);
   f.store.stopping.value = true;
+  await flush();
   assert.equal(f.$('cancel').disabled, true);
   assert.equal(f.$('download').disabled, true);
   f.store.stopping.value = false;
+  await flush();
   assert.equal(f.$('cancel').disabled, false);
   f.$('cancel').click();
   assert.equal(f.calls.at(-1)[0], 'cancel');
   f.store.busy.value = false;
+  await flush();
   assert.equal(f.$('cancel'), null);
 });
 
-test('the export-mode picker is shown for live and video clips, hiding danmaku for videos and everything for whole', () => {
+test('the export-mode picker is shown for live and video clips, hiding danmaku for videos and everything for whole', async () => {
   for (const [record, modes] of [
     [live, ['copy', 'precise', 'danmaku']],
     [submission, ['copy', 'precise']],
@@ -115,6 +120,7 @@ test('the export-mode picker is shown for live and video clips, hiding danmaku f
     );
     assert.equal(f.$('wholeRecording') === null, record.kind === 'submission');
     f.store.exportMode.value = 'precise';
+    await flush();
     assert.deepEqual(
       f.$$('[data-mode][aria-pressed="true"]').map(button => button.dataset.mode),
       ['precise'],
@@ -123,16 +129,18 @@ test('the export-mode picker is shown for live and video clips, hiding danmaku f
     assert.deepEqual(f.calls.at(-1).slice(0, 2), ['setExportMode', 'copy']);
     if (record === live) {
       f.store.whole.value = true;
+      await flush();
       assert.equal(f.$('exportMode'), null);
     }
   }
 });
 
-test('segment picker renders only for two or more segments and marks the selected one', () => {
+test('segment picker renders only for two or more segments and marks the selected one', async () => {
   const f = mount({state: editing(live, {segments: [{label: 'a'}]})});
   assert.equal(f.$('segments'), null);
   f.store.segments.value = [{label: 'a'}, {label: 'b'}];
   f.store.segmentIndex.value = 1;
+  await flush();
   const buttons = f.$$('#segments button');
   assert.deepEqual(
     buttons.map(button => button.getAttribute('aria-pressed')),
@@ -141,10 +149,11 @@ test('segment picker renders only for two or more segments and marks the selecte
   buttons[0].click();
   assert.deepEqual(f.calls.at(-1), ['selectSegment', 0]);
   f.store.busy.value = true;
+  await flush();
   assert.ok(f.$$('#segments button').every(button => button.disabled));
 });
 
-test('editor buttons and typed times call their actions; the refresh label follows the record kind', () => {
+test('editor buttons and typed times call their actions; the refresh label follows the record kind', async () => {
   const f = mount({state: editing()});
   f.$('markStart').click();
   f.$('markEnd').click();
@@ -158,17 +167,19 @@ test('editor buttons and typed times call their actions; the refresh label follo
   assert.deepEqual(f.calls.at(-1), ['typeTime', 'start', '0:05']);
   assert.equal(f.$('refreshEditor').getAttribute('aria-label'), '刷新录像');
   f.store.record.value = submission;
+  await flush();
   assert.equal(f.$('refreshEditor').getAttribute('aria-label'), '重新加载视频');
 });
 
-test('library lists records, disables them and member switches while busy, and offers the current video', () => {
+test('library lists records, disables them and member switches while busy, and offers the current video', async () => {
   const f = mount();
   assert.equal(f.$('currentVideo'), null);
   f.store.records.value = [
     {...live, key: 'a'},
     {...live, key: 'b', title: '另一场', start: 5},
   ];
-  f.store.currentVideo.value = true;
+  f.store.observedRoute.value = 'BV1:1';
+  await flush();
   assert.deepEqual(
     f.$$('.records .record').map(button => button.dataset.recordKey),
     ['a', 'b'],
@@ -179,33 +190,41 @@ test('library lists records, disables them and member switches while busy, and o
   assert.equal(f.calls.at(-1)[1].key, 'b');
   assert.equal(f.$$('[data-member][aria-pressed="true"]').length, 1);
   f.store.busy.value = true;
+  await flush();
   for (const button of [...f.$$('.record'), ...f.$$('[data-member]'), f.$('refreshLibrary'), f.$('currentVideo')])
     assert.equal(button.disabled, true);
   f.store.page.value = 'edit';
+  await flush();
   assert.equal(f.$('library').hidden, true);
   assert.equal(f.$('editPage').hidden, false);
 });
 
-test('feedback shows only while busy, on error or with saved downloads, and keeps meters accurate', () => {
+test('feedback shows only while busy, on error or with saved downloads, and keeps meters accurate', async () => {
   const f = mount();
   assert.equal(f.$('feedback'), null);
   f.store.status.value = {text: '导出完成。', error: false};
+  await flush();
   assert.equal(f.$('feedback'), null);
   f.store.status.value = {text: '失败', error: true};
+  await flush();
   assert.equal(f.$('status').textContent, '失败');
   assert.equal(f.$('status').dataset.error, 'true');
   f.store.status.value = {text: '', error: false};
   f.store.downloads.value = ['已保存整场 1'];
+  await flush();
   assert.equal(f.$$('#downloads p').length, 1);
   f.store.downloads.value = [];
   f.store.busy.value = true;
   f.store.progress.value = 42;
+  await flush();
   assert.equal(f.root.querySelector('[role=progressbar]').getAttribute('aria-valuenow'), '42');
   f.store.progress.value = NaN;
+  await flush();
   const meter = f.root.querySelector('[role=progressbar]');
   assert.equal(meter.hasAttribute('aria-valuenow'), false);
   assert.ok(meter.classList.contains('is-indeterminate'));
   f.store.progress.value = null;
+  await flush();
   assert.equal(f.root.querySelector('[role=progressbar]'), null);
 });
 
@@ -224,11 +243,12 @@ test('offline page shows the reason and offers history and recheck', () => {
   );
 });
 
-test('the header follows the page and the version link renders from its state', () => {
+test('the header follows the page and the version link renders from its state', async () => {
   const f = mount({state: editing()});
   assert.equal(f.$('recordTitle').textContent, '直播');
-  f.store.recordMeta.value = '成员 · 今天';
-  assert.equal(f.root.querySelector('.head-meta').textContent, '成员 · 今天');
+  f.store.record.value = {...live, member: '成员', start: null, schedule: {type: '突击'}};
+  await flush();
+  assert.equal(f.root.querySelector('.head-meta').textContent, '成员 · 突击');
   f.store.version.value = {
     label: 'v1',
     update: false,
@@ -237,23 +257,27 @@ test('the header follows the page and the version link renders from its state', 
     description: 'd',
     busy: false,
   };
+  await flush();
   assert.equal(f.$('version').getAttribute('role'), 'button');
   assert.equal(f.$('version').hasAttribute('href'), false);
   f.store.version.value = {...f.store.version.value, update: true, href: 'https://example.com/a.user.js'};
+  await flush();
   assert.equal(f.$('version').getAttribute('href'), 'https://example.com/a.user.js');
   assert.equal(f.$('version').hasAttribute('role'), false);
   f.store.page.value = 'library';
+  await flush();
   assert.equal(f.$('recordTitle'), null);
   assert.equal(f.root.querySelector('[aria-label="返回场次列表"]'), null);
 });
 
-test('Preview is labeled beside the library name and editor title, including before login', () => {
+test('Preview is labeled beside the library name and editor title, including before login', async () => {
   for (const preview of [false, true]) {
     const f = mount({preview});
     const labelAfter = selector => f.root.querySelector(`#header ${selector} + .badge`)?.textContent;
     assert.equal(labelAfter('h1'), preview ? 'Preview' : undefined);
     f.store.record.value = live;
     f.store.page.value = 'edit';
+    await flush();
     assert.equal(labelAfter('.crumb'), preview ? 'Preview' : undefined);
     assert.equal(f.$('recordTitle').textContent, live.title);
   }
@@ -261,7 +285,7 @@ test('Preview is labeled beside the library name and editor title, including bef
   assert.equal(loggedOut.root.querySelector('#header h1 + .badge').textContent, 'Preview');
 });
 
-test('a restarted live is one card that lists every recording and opens the longest, or the one on air', () => {
+test('a restarted live is one card that lists every recording and opens the longest, or the one on air', async () => {
   const f = mount();
   const at = minute => Date.parse('2026-11-18T10:38:00Z') / 1000 + minute * 60;
   const schedule = {type: '突击', participants: [{name: '乃琳'}]};
@@ -276,6 +300,7 @@ test('a restarted live is one card that lists every recording and opens the long
   });
   const records = [part('last', 42, 223), part('short', 40, 42), part('first', 0, 40)];
   f.store.records.value = records;
+  await flush();
   assert.equal(f.$$('.record').length, 1);
   assert.equal(f.root.querySelector('.recording-parts-label').textContent, '多段录像：');
   assert.deepEqual(
@@ -291,14 +316,16 @@ test('a restarted live is one card that lists every recording and opens the long
   f.$$('.recording-part')[0].click();
   assert.equal(f.calls.at(-1)[1].key, 'first');
   f.store.records.value = [part('on-air', 42, 43, {live: true}), records[2]];
+  await flush();
   assert.match(f.$$('.recording-part').at(-1).textContent, /直播中/);
   f.root.querySelector('.record').click();
   assert.equal(f.calls.at(-1)[1].key, 'on-air');
   f.store.records.value = [records[0]];
+  await flush();
   assert.equal(f.$$('.recording-part').length, 0);
 });
 
-test('settings sheet is hidden until opened; preview-only controls and the login gate follow the build and identity', () => {
+test('settings sheet is hidden until opened; preview-only controls and the login gate follow the build and identity', async () => {
   const pub = mount();
   assert.equal(pub.root.querySelector('.sheet-layer').hidden, true);
   assert.equal(pub.$('studioLogin'), null);
@@ -306,6 +333,7 @@ test('settings sheet is hidden until opened; preview-only controls and the login
   assert.ok(pub.$('shortcut'));
   assert.equal(pub.$('markShortcut'), null);
   pub.root.querySelector('[aria-label="设置"]').click();
+  await flush();
   assert.equal(pub.root.querySelector('.sheet-layer').hidden, false);
   assert.equal(pub.root.querySelector('#panel')?.hasAttribute('data-logged-out') ?? false, false);
 
@@ -316,20 +344,23 @@ test('settings sheet is hidden until opened; preview-only controls and the login
   assert.equal(preview.$('editorSide'), null);
   const none = () => null;
   preview.store.extras.value = {ui: {MarkPins: none, MarksPanel: none, MiniMarks: none, ComposeSheet: none}};
+  await flush();
   assert.ok(preview.$('editorSide'));
   preview.store.identity.value = null;
+  await flush();
   assert.equal(preview.$('studioLogin').hidden, false);
   assert.ok(preview.$('panel').hasAttribute('data-logged-out'));
   assert.equal(preview.$('version'), null);
   assert.equal(preview.$('studioLogin').querySelector('a').getAttribute('href'), 'https://studio.example/plugin/link');
 });
 
-test('launcher toggles through its action and the panel visibility follows store.open', () => {
+test('launcher toggles through its action and the panel visibility follows store.open', async () => {
   const f = mount();
   assert.equal(f.$('panel').hidden, true);
   f.$('openPanel').click();
   assert.equal(f.calls.at(-1)[0], 'launch');
   f.store.open.value = true;
+  await flush();
   assert.equal(f.$('panel').hidden, false);
   f.$('close').click();
   assert.equal(f.calls.at(-1)[0], 'close');
@@ -344,6 +375,7 @@ test('feedback sits beside settings only when logs are configured, and sends the
   const sheet = f.root.querySelector('form.sheet').parentElement;
   assert.equal(sheet.hidden, true);
   button.click();
+  await flush();
   assert.equal(sheet.hidden, false);
   const submit = sheet.querySelector('button[type="submit"]'),
     text = f.$('feedbackText');
@@ -358,12 +390,15 @@ test('feedback sits beside settings only when logs are configured, and sends the
   assert.equal(submit.disabled, true, 'empty text cannot be sent');
   text.value = '   ';
   text.dispatchEvent(new window.Event('input', {bubbles: true}));
+  await flush();
   assert.equal(submit.disabled, true, 'whitespace only cannot be sent');
   kinds[1].click();
+  await flush();
   assert.equal(kinds[1].getAttribute('aria-pressed'), 'true');
   assert.match(submit.textContent, /发送功能建议/);
   text.value = '想要批量导出';
   text.dispatchEvent(new window.Event('input', {bubbles: true}));
+  await flush();
   const settle = () => new Promise(resolve => setTimeout(resolve));
   submit.click();
   await settle();
@@ -374,6 +409,7 @@ test('feedback sits beside settings only when logs are configured, and sends the
   await settle();
   assert.match(sheet.querySelector('[role="alert"]').textContent, /太频繁/);
   text.dispatchEvent(new window.Event('input', {bubbles: true}));
+  await flush();
   assert.equal(sheet.querySelector('[role="alert"]'), null, 'editing clears a stale error');
   submit.click();
   await settle();

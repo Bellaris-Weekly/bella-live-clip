@@ -16,6 +16,7 @@ export function gmFetch(
     responseType,
     timeout = 45000,
     gmTimeout,
+    unrefTimeout = false,
     signal,
     onError = () => new Error('网络请求失败'),
     onTimeout = onError,
@@ -52,7 +53,7 @@ export function gmFetch(
       finish(reject, onTimeout());
       abortHandle();
     }, timeout);
-    timer.unref?.();
+    if (unrefTimeout) timer.unref?.();
     signal?.addEventListener('abort', abort, {once: true});
     try {
       handle = gmRequest({

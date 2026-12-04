@@ -1,5 +1,7 @@
 import {Component} from 'preact';
+import {useEffect, useRef, useState} from 'preact/hooks';
 import {EXPORT_MODES} from '../domain/records.js';
+import {formatTime} from '../shared/format.js';
 import {Icon} from './icon.jsx';
 
 const MODES = [
@@ -147,14 +149,34 @@ function Segments({store, actions, locked}) {
   );
 }
 
+function RangeInput({id, label, title, value, disabled, onCommit}) {
+  const [draft, setDraft] = useState(null);
+  return (
+    <input
+      id={id}
+      aria-label={label}
+      title={title}
+      disabled={disabled}
+      value={draft ?? value}
+      onInput={event => setDraft(event.currentTarget.value)}
+      onBlur={() => setDraft(null)}
+      onChange={event => {
+        setDraft(null);
+        onCommit(event.currentTarget.value);
+      }}
+      onKeyDown={event => {
+        if (event.key === 'Enter') event.currentTarget.blur();
+        event.stopPropagation();
+      }}
+    />
+  );
+}
+
 function TimelineCard({store, actions, locked, extras}) {
   const submission = store.record.value?.kind === 'submission',
-    whole = store.whole.value;
-  const typed = edge => event => actions.typeTime(edge, event.currentTarget.value);
-  const enterBlurs = event => {
-    if (event.key === 'Enter') event.currentTarget.blur();
-    event.stopPropagation();
-  };
+    whole = store.whole.value,
+    selection = store.selection.value;
+  const sub = !Number.isInteger(selection.start) || !Number.isInteger(selection.end);
   return (
     <section class="timeline-card" aria-label="剪辑时间轴">
       <div class="timeline-top">
@@ -183,22 +205,22 @@ function TimelineCard({store, actions, locked, extras}) {
       <Track />
       <div class="timeline-footer">
         <div class="range" id="timelineLabels">
-          <input
+          <RangeInput
             id="selectionStart"
-            aria-label="开始时间"
+            label="开始时间"
             title="输入开始时间，如 1:02:03"
+            value={formatTime(selection.start, sub)}
             disabled={locked}
-            onChange={typed('start')}
-            onKeyDown={enterBlurs}
+            onCommit={value => actions.typeTime('start', value)}
           />
           <span class="hint">—</span>
-          <input
+          <RangeInput
             id="selectionEnd"
-            aria-label="结束时间"
+            label="结束时间"
             title="输入结束时间，如 1:02:30"
+            value={formatTime(selection.end, sub)}
             disabled={locked}
-            onChange={typed('end')}
-            onKeyDown={enterBlurs}
+            onCommit={value => actions.typeTime('end', value)}
           />
         </div>
         <span id="selectionDuration" aria-label="片段时长">
@@ -289,13 +311,20 @@ function Side({extras}) {
 // Two steps: cut (player, timeline, marks), then submit, which takes the whole area.
 // The editor stays mounted underneath so going back is instant.
 export function Editor({store, actions}) {
-  const locked = store.busy.value || !store.ready.value;
+  const editRef = useRef(null);
+  const page = store.page.value,
+    ready = store.ready.value,
+    record = store.record.value;
+  const locked = store.busy.value || !ready;
   const extras = store.extras.value;
   const props = {store, actions, locked, extras};
   const composing = Boolean(extras?.composer?.view.value.open);
   const ComposeSheet = extras?.ui.ComposeSheet;
+  useEffect(() => {
+    if (page === 'edit' && ready && store.open.peek()) editRef.current?.focus({preventScroll: true});
+  }, [page, ready, record?.key]);
   return (
-    <section id="editPage" tabIndex={-1} hidden={store.page.value !== 'edit'} aria-label="剪辑">
+    <section ref={editRef} id="editPage" tabIndex={-1} hidden={page !== 'edit'} aria-label="剪辑">
       <div class={`editor${extras ? ' has-side' : ''}`} hidden={composing}>
         <div class="editor-main">
           <div class="stage">

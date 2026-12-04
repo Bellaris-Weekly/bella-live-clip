@@ -106,7 +106,6 @@ export function createExportActions({
   mediaApi,
   timeline,
   clearDownloads,
-  refreshControls,
   view,
 }) {
   let wholeStop = null,
@@ -260,7 +259,6 @@ export function createExportActions({
             const groups = await loadPlan(index, signal, metrics);
             signal.throwIfAborted();
             wholeStop = new AbortController();
-            refreshControls();
             const {saveRecording} = await import('../media/recording.js');
             // Whole recordings write immediately; overlap playlist loading only.
             const handle = await destination;
@@ -277,7 +275,7 @@ export function createExportActions({
                 if (progress.progress !== undefined) view.progress(progress.progress * 100);
                 if (progress.phase === 'stopping' || progress.phase === 'finalizing') {
                   finishing = true;
-                  refreshControls();
+                  view.stopping?.(true);
                   status('正在保存…');
                 } else if (progress.phase !== 'saved') {
                   const state = progress.reconnecting ? `网络波动，正在重连（第 ${progress.attempt} 次）` : '导出整场';
@@ -326,11 +324,13 @@ export function createExportActions({
     stopWhole() {
       if (!wholeStop) return false;
       wholeStop.abort();
+      view.stopping?.(true);
       return true;
     },
     reset() {
       wholeStop = null;
       finishing = false;
+      view.stopping?.(false);
     },
   };
 }

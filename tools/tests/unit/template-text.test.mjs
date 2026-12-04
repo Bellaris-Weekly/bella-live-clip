@@ -146,52 +146,130 @@ test('treats trailing spaces as line-end whitespace, but not fixed suffix text',
   assert.equal(templateView(withSuffix, values, caret(end)).text, withSuffix.replace('{live}', values.live));
 });
 
+async function buildTemplateField() {
+  const {build} = await import('esbuild');
+  const {mkdtempSync, rmSync, writeFileSync} = await import('node:fs');
+  const {tmpdir} = await import('node:os');
+  const {join} = await import('node:path');
+  const {pathToFileURL} = await import('node:url');
+  const {outputFiles} = await build({
+    stdin: {
+      contents: `export {h, render} from 'preact'; export {TemplateField} from './src/ui/compose-form.jsx';`,
+      resolveDir: process.cwd(),
+    },
+    bundle: true,
+    write: false,
+    format: 'esm',
+    platform: 'neutral',
+    mainFields: ['module', 'main'],
+    jsx: 'automatic',
+    jsxImportSource: 'preact',
+  });
+  const dir = mkdtempSync(join(tmpdir(), 'template-field-'));
+  const file = join(dir, 'field.mjs');
+  writeFileSync(file, outputFiles[0].text);
+  try {
+    return await import(pathToFileURL(file));
+  } finally {
+    rmSync(dir, {recursive: true});
+  }
+}
+
 test('a bound field in a shadow root shows values, exposes the variable under the caret and keeps the source', async () => {
   const {JSDOM} = await import('jsdom');
-  const {bindTemplateField} = await import('../../../src/preview/template-text.js');
   const dom = new JSDOM('<!doctype html><div id="host"></div>', {pretendToBeVisual: true});
-  const root = dom.window.document.getElementById('host').attachShadow({mode: 'open'});
-  root.innerHTML = '<textarea></textarea>';
-  const element = root.querySelector('textarea');
-  const live = {live: '2026.11.14  冬日阳光方案', clipper: '埃兔'};
-  const changes = [];
-  const field = bindTemplateField(element, () => live, {onChange: value => changes.push(value)});
-  field.value = '{live}\n视频二创组——{clipper}';
-  assert.equal(element.value, '2026.11.14  冬日阳光方案\n视频二创组——埃兔');
-  element.focus();
-  element.setSelectionRange(2, 2);
-  element.dispatchEvent(new dom.window.Event('select'));
-  await new Promise(resolve => queueMicrotask(resolve));
-  assert.equal(element.value, '{live}\n视频二创组——埃兔');
-  // Typing fixed text keeps both variables in the source.
-  const end = element.value.length;
-  element.setSelectionRange(end, end);
-  element.dispatchEvent(new dom.window.Event('select'));
-  await new Promise(resolve => queueMicrotask(resolve));
-  element.value = element.value + '！';
-  element.setSelectionRange(element.value.length, element.value.length);
-  element.dispatchEvent(new dom.window.Event('input'));
-  assert.equal(field.value, '{live}\n视频二创组——{clipper}！');
-  assert.deepEqual(changes, ['{live}\n视频二创组——{clipper}！']);
-  element.blur();
-  assert.equal(element.value, '2026.11.14  冬日阳光方案\n视频二创组——埃兔！');
-  dom.window.close();
+  const previousWindow = globalThis.window,
+    previousDocument = globalThis.document;
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  try {
+    const {h, render, TemplateField} = await buildTemplateField();
+    const root = dom.window.document.getElementById('host').attachShadow({mode: 'open'});
+    const live = {live: '2026.11.14  冬日阳光方案', clipper: '埃兔'};
+    const changes = [];
+    let raw = '{live}\n视频二创组——{clipper}';
+    const draw = () =>
+      render(
+        h(TemplateField, {
+          as: 'textarea',
+          value: raw,
+          values: live,
+          onChange: value => {
+            raw = value;
+            changes.push(value);
+            draw();
+          },
+        }),
+        root,
+      );
+    draw();
+    const element = root.querySelector('textarea');
+    assert.equal(element.value, '2026.11.14  冬日阳光方案\n视频二创组——埃兔');
+    element.focus();
+    element.setSelectionRange(2, 2);
+    element.dispatchEvent(new dom.window.Event('select'));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(element.value, '{live}\n视频二创组——埃兔');
+    // Typing fixed text keeps both variables in the source.
+    const end = element.value.length;
+    element.setSelectionRange(end, end);
+    element.dispatchEvent(new dom.window.Event('select'));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    element.value = element.value + '！';
+    element.setSelectionRange(element.value.length, element.value.length);
+    element.dispatchEvent(new dom.window.Event('input', {bubbles: true}));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(raw, '{live}\n视频二创组——{clipper}！');
+    assert.deepEqual(changes, ['{live}\n视频二创组——{clipper}！']);
+    element.blur();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(element.value, '2026.11.14  冬日阳光方案\n视频二创组——埃兔！');
+  } finally {
+    globalThis.window = previousWindow;
+    globalThis.document = previousDocument;
+    dom.window.close();
+  }
 });
 
 test('refreshing a bound field while an IME composes leaves the composed text alone', async () => {
   const {JSDOM} = await import('jsdom');
-  const {bindTemplateField} = await import('../../../src/preview/template-text.js');
-  const dom = new JSDOM('<!doctype html><textarea></textarea>');
-  const element = dom.window.document.querySelector('textarea');
-  const field = bindTemplateField(element, () => ({clipper: '埃兔'}));
-  field.value = '{clipper}';
-  element.dispatchEvent(new dom.window.CompositionEvent('compositionstart'));
-  element.value = '埃兔小美';
-  element.dispatchEvent(new dom.window.InputEvent('input', {isComposing: true}));
-  field.refresh();
-  assert.equal(element.value, '埃兔小美');
-  element.setSelectionRange(4, 4);
-  element.dispatchEvent(new dom.window.CompositionEvent('compositionend'));
-  assert.equal(field.value, '{clipper}小美');
-  dom.window.close();
+  const dom = new JSDOM('<!doctype html><div id="root"></div>');
+  const previousWindow = globalThis.window,
+    previousDocument = globalThis.document;
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  try {
+    const {h, render, TemplateField} = await buildTemplateField();
+    const root = dom.window.document.getElementById('root');
+    let raw = '{clipper}';
+    const draw = values =>
+      render(
+        h(TemplateField, {
+          as: 'textarea',
+          value: raw,
+          values,
+          onChange: value => {
+            raw = value;
+            draw(values);
+          },
+        }),
+        root,
+      );
+    draw({clipper: '埃兔'});
+    const element = root.querySelector('textarea');
+    element.dispatchEvent(new dom.window.CompositionEvent('compositionstart', {bubbles: true}));
+    element.value = '埃兔小美';
+    element.dispatchEvent(new dom.window.InputEvent('input', {isComposing: true, bubbles: true}));
+    draw({clipper: '新署名'});
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(element.value, '埃兔小美');
+    element.setSelectionRange(4, 4);
+    element.dispatchEvent(new dom.window.CompositionEvent('compositionend', {bubbles: true}));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(raw, '{clipper}小美');
+  } finally {
+    globalThis.window = previousWindow;
+    globalThis.document = previousDocument;
+    dom.window.close();
+  }
 });

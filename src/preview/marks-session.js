@@ -2,7 +2,7 @@ import {batch, signal} from '@preact/signals';
 import {createPendingQueue, markTime, parseManualTime} from './marks.js';
 import {markSelection} from './replay.js';
 import {utcToReplay} from '../media/replay-clock.js';
-import {bindShortcut} from '../app/shortcut-field.js';
+import {createShortcut} from '../app/shortcut-field.js';
 import {DEFAULT_SHORTCUT, matchesShortcut, normalizeShortcut} from '../ui/shortcuts.js';
 import {roomIdFromUrl} from '../domain/records.js';
 
@@ -14,7 +14,6 @@ export const AUTOSAVE_SECONDS = 8;
 // (the mini window). Marks are absolute UTC+8 instants; they map to recording time only once
 // the replay clock of each recorded part is known.
 export function createMarksSession({
-  root,
   screenshotShortcut,
   client,
   get,
@@ -27,6 +26,17 @@ export function createMarksSession({
   report,
   onLogout,
 }) {
+  const shortcut = createShortcut({
+    get,
+    set,
+    onPress: () => void run(capture),
+    key: 'marks.shortcut',
+    fallback: MARK_SHORTCUT,
+    shared: screenshotShortcut,
+    actionId: 'clip-mark',
+    onConflict: () => notify('快捷键已被占用'),
+    accepts: value => !matchesShortcut(value, normalizeShortcut(get('shortcut', DEFAULT_SHORTCUT)) || DEFAULT_SHORTCUT),
+  });
   const state = {
     items: signal([]),
     filter: signal('all'),
@@ -38,7 +48,7 @@ export function createMarksSession({
     live: signal(null),
     mini: signal(false),
     margins: signal({before: get('marks.before', 30), after: get('marks.after', 15)}),
-    shortcut: signal(''),
+    shortcut: shortcut.text,
   };
   let records = [],
     parts = [],
@@ -249,20 +259,6 @@ export function createMarksSession({
     if (state.capture.value?.note.trim()) saveCapture();
     else closeCapture();
   }
-  bindShortcut({
-    root,
-    get,
-    set,
-    onPress: () => void run(capture),
-    field: 'markShortcut',
-    key: 'marks.shortcut',
-    fallback: MARK_SHORTCUT,
-    shared: screenshotShortcut,
-    actionId: 'clip-mark',
-    onConflict: () => notify('快捷键已被占用'),
-    accepts: value => !matchesShortcut(value, normalizeShortcut(get('shortcut', DEFAULT_SHORTCUT)) || DEFAULT_SHORTCUT),
-    onChange: text => (state.shortcut.value = text),
-  });
   const authChanged = () => {
     const identity = client.identity();
     if (authToken !== identity?.token || authUser !== identity?.sub) {
@@ -304,6 +300,7 @@ export function createMarksSession({
   const timer = setInterval(() => void refresh(), 10000);
   return {
     state,
+    shortcut,
     refresh,
     opened() {
       state.mini.value = false;
@@ -367,6 +364,7 @@ export function createMarksSession({
     },
     dispose() {
       disposed = true;
+      shortcut.dispose();
       queue.stop();
       clearInterval(timer);
       clearTimeout(captureTimer);

@@ -68,6 +68,7 @@ export function createTimeline({
     playhead.style.left = `${pct(current)}%`;
     playhead.hidden = current < view.start || current > view.end;
   }
+  const zoomLabel = () => `${((total - min) / (view.end - view.start)).toFixed(1)}×`;
   const loaded = () => total > min;
   function renderLock() {
     for (const el of [startHandle, endHandle]) el.disabled = locked || !loaded();
@@ -106,12 +107,11 @@ export function createTimeline({
       span.style.left = `${position}%`;
       span.style.transform = `translateX(-${clamp(position, 0, 100)}%)`;
     });
-    track.dataset.zoom = `${((total - min) / (view.end - view.start)).toFixed(1)}×`;
     track.style.setProperty('--view-start', `${((view.start - min) / (total - min)) * 100}%`);
     track.style.setProperty('--view-width', `${((view.end - view.start) / (total - min)) * 100}%`);
     renderPlayhead();
     renderLock();
-    onView({...view}, {animating: zooming, target: zoomTarget ?? view});
+    onView({...view}, {animating: zooming, target: zoomTarget ?? view, zoom: zoomLabel()});
   }
   function stopZoom() {
     if (!zooming) return;
@@ -150,7 +150,7 @@ export function createTimeline({
     zooming = true;
     zoomTarget = target;
     track.classList.add('refitting');
-    onView({...view}, {animating: true, target});
+    onView({...view}, {animating: true, target, zoom: zoomLabel()});
     function step(now) {
       began ??= now;
       const progress = clamp((now - began) / 420, 0, 1),

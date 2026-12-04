@@ -7,13 +7,15 @@ const PROBE_BYTES = 256 * 1024;
 const MAX_PROBE_LINES = 3;
 async function probe(transport, request, timeout, signal) {
   const controller = new AbortController();
-  const probeSignal = AbortSignal.any([controller.signal, AbortSignal.timeout(timeout), ...(signal ? [signal] : [])]);
+  const probeSignal = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal;
+  const timer = setTimeout(() => controller.abort(), timeout);
   const started = performance.now();
   try {
     const response = await raceAbort(transport.request({...request, signal: probeSignal}), probeSignal);
     if (response?.status !== 200) throw new Error('上传线路不可用');
     return Math.max(0.01, performance.now() - started);
   } finally {
+    clearTimeout(timer);
     controller.abort();
   }
 }

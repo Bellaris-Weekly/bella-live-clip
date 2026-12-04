@@ -1,6 +1,5 @@
-import {clamp} from '../shared/math.js';
 import {constrainRect} from '../ui/panel-geometry.js';
-import {bindWindowDrag, createFloatingWindow} from './floating-window.js';
+import {createFloatingWindow} from './floating-window.js';
 
 // Everything about where the panel and launcher sit: dragging, resizing and
 // keeping both on screen. Positions persist across pages.
@@ -14,7 +13,7 @@ export function createPanelWindow({root, get, set}) {
       height = Math.min(920, innerHeight - 40);
     return constrainRect({left: (innerWidth - width) / 2, top: (innerHeight - height) / 2, width, height}, viewport());
   };
-  createFloatingWindow({
+  const panel = createFloatingWindow({
     element: $('panel'),
     header: $('header'),
     get,
@@ -23,41 +22,17 @@ export function createPanelWindow({root, get, set}) {
     defaults,
     enabled: () => !$('panel').hasAttribute('data-logged-out'),
   });
-  let launcherMoved = false,
-    launcherStart;
-  const savedLauncher = get('launcher', null);
-  function moveLauncher(left, top) {
-    const {width, height} = $('launcher').getBoundingClientRect();
-    Object.assign($('launcher').style, {
-      left: `${clamp(left, 0, innerWidth - width)}px`,
-      top: `${clamp(top, 0, innerHeight - height)}px`,
-      right: 'auto',
-      bottom: 'auto',
-    });
-  }
-  if (savedLauncher) moveLauncher(savedLauncher.left, savedLauncher.top);
-  $('launcher').addEventListener('pointerdown', () => {
-    launcherMoved = false;
-    launcherStart = $('launcher').getBoundingClientRect();
-  });
-  bindWindowDrag($('launcher'), {
-    move(dx, dy) {
-      if (Math.abs(dx) + Math.abs(dy) > 4) launcherMoved = true;
-      if (launcherMoved) moveLauncher(launcherStart.left + dx, launcherStart.top + dy);
-    },
-    end() {
-      if (launcherMoved) {
-        const b = $('launcher').getBoundingClientRect();
-        set('launcher', {left: b.left, top: b.top});
-      }
-    },
-  });
-  window.addEventListener('resize', () => {
-    const b = $('launcher').getBoundingClientRect();
-    if (b.right > innerWidth || b.bottom > innerHeight) moveLauncher(b.left, b.top);
+  const launcher = createFloatingWindow({
+    element: $('launcher'),
+    get,
+    set,
+    key: 'launcher',
+    resizable: false,
+    margin: 0,
+    dragThreshold: 4,
   });
   return {
-    launcherDragged: () => launcherMoved,
+    launcherDragged: launcher.dragged,
     bindMiniWindow: element =>
       createFloatingWindow({
         element,
@@ -68,5 +43,9 @@ export function createPanelWindow({root, get, set}) {
         defaults: () => ({left: innerWidth - 342, top: innerHeight - 404, width: 320, height: 300}),
         minimum: {width: 280, height: 200},
       }),
+    dispose() {
+      panel();
+      launcher();
+    },
   };
 }

@@ -11,7 +11,8 @@ export function TextTools({cover, state, active, disabled}) {
     presets = cover.presets.value;
   const matching = presets.find(preset => sameStyle(preset.style, text));
   const current = presets.find(preset => preset.id === selected) || matching;
-  const canSave = name.trim() && (menu === 'manage' || (!matching && presets.length < 21));
+  const canSaveWith = value => value.trim() && (menu === 'manage' || (!matching && presets.length < 21));
+  const canSave = canSaveWith(name);
   function persist(next, id = current?.id) {
     try {
       cover.savePresets(next);
@@ -21,13 +22,14 @@ export function TextTools({cover, state, active, disabled}) {
       cover.notice.value = '无法保存预设，请检查脚本管理器的存储设置';
     }
   }
-  function save() {
-    if (!canSave) return;
+  function save(rawName = name) {
+    const trimmed = rawName.trim();
+    if (!canSaveWith(rawName)) return;
     if (menu === 'save') {
-      const preset = {id: crypto.randomUUID(), name: name.trim(), style: textStyle(text)};
+      const preset = {id: crypto.randomUUID(), name: trimmed, style: textStyle(text)};
       persist([...presets, preset], preset.id);
     } else if (current && current.id !== BELLA_PRESET.id) {
-      persist(presets.map(preset => (preset.id === current.id ? {...preset, name: name.trim()} : preset)));
+      persist(presets.map(preset => (preset.id === current.id ? {...preset, name: trimmed} : preset)));
     }
   }
   const number =
@@ -111,7 +113,7 @@ export function TextTools({cover, state, active, disabled}) {
             onKeyDown={event => {
               if (event.key === 'Enter' && !event.isComposing) {
                 event.preventDefault();
-                save();
+                save(event.currentTarget.value);
               } else if (event.key === 'Escape') {
                 event.preventDefault();
                 setMenu(null);
@@ -138,7 +140,7 @@ export function TextTools({cover, state, active, disabled}) {
             <button type="button" class="link small" onClick={() => setMenu(null)}>
               取消
             </button>
-            <button type="button" class="small" disabled={!canSave} onClick={save}>
+            <button type="button" class="small" disabled={!canSave} onClick={() => save()}>
               保存
             </button>
           </div>

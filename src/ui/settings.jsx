@@ -1,5 +1,7 @@
-import {useEffect, useRef} from 'preact/hooks';
+import {useEffect, useRef, useState} from 'preact/hooks';
 import {Icon} from './icon.jsx';
+import {bindScreenshotShortcut} from './screenshot-shortcut.js';
+import {formatShortcut} from './shortcuts.js';
 
 function Stepper({label, value, onChange, step = 5}) {
   return (
@@ -22,15 +24,47 @@ function Stepper({label, value, onChange, step = 5}) {
   );
 }
 
-export function Settings({store, actions, preview}) {
+function ShortcutField({id, shortcut, title}) {
+  const [recording, setRecording] = useState(false);
+  const text = shortcut?.text.value ?? '';
+  return (
+    <input
+      id={id}
+      class={`shortcut-field${recording ? ' recording' : ''}`}
+      readOnly
+      title={title}
+      value={recording ? '按下快捷键' : text}
+      onFocus={() => setRecording(true)}
+      onBlur={() => setRecording(false)}
+      onKeyDown={event => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.key === 'Escape' || shortcut?.record(event)) event.currentTarget.blur();
+      }}
+    />
+  );
+}
+
+export function Settings({store, actions, preview, screenshotShortcut, onShortcutConflict}) {
   const open = store.settingsOpen.value,
     identity = store.identity.value,
-    marks = store.extras.value?.marks;
-  const sheet = useRef(null);
+    marks = store.extras.value?.marks,
+    panelShortcut = store.panelShortcut?.value;
+  const sheet = useRef(null),
+    screenshotRef = useRef(null);
   const close = () => (store.settingsOpen.value = false);
   useEffect(() => {
     if (open) sheet.current?.querySelector('button')?.focus({preventScroll: true});
   }, [open]);
+  useEffect(() => {
+    if (!screenshotRef.current || !screenshotShortcut) return;
+    bindScreenshotShortcut({
+      input: screenshotRef.current,
+      shortcut: screenshotShortcut,
+      format: formatShortcut,
+      onConflict: () => onShortcutConflict?.(),
+    });
+  }, [screenshotShortcut]);
   return (
     <div class="sheet-layer" hidden={!open}>
       <div class="scrim" onClick={close} />
@@ -77,20 +111,20 @@ export function Settings({store, actions, preview}) {
               <label class="grow" for="shortcut">
                 打开面板
               </label>
-              <input id="shortcut" class="shortcut-field" readOnly title="点击后按下新的快捷键" />
+              <ShortcutField id="shortcut" shortcut={panelShortcut} title="点击后按下新的快捷键" />
             </div>
             <div class="group-row">
               <label class="grow" for="screenshotShortcut">
                 截图快捷键
               </label>
-              <input id="screenshotShortcut" class="shortcut-field" readOnly />
+              <input ref={screenshotRef} id="screenshotShortcut" class="shortcut-field" readOnly />
             </div>
             {preview && (
               <div class="group-row">
                 <label class="grow" for="markShortcut">
                   记轴<small>直播页任何时候都可用</small>
                 </label>
-                <input id="markShortcut" class="shortcut-field" readOnly title="点击后按下新的快捷键" />
+                <ShortcutField id="markShortcut" shortcut={marks?.shortcut} title="点击后按下新的快捷键" />
               </div>
             )}
           </div>

@@ -90,7 +90,7 @@ export function matchingTemplate(templates, event) {
   );
 }
 
-const PLACEHOLDER = /\{(live_date|live_title|live|clipper)\}/g;
+export const PLACEHOLDER = /\{(live_date|live_title|live|clipper)\}/g;
 export function liveValue(event) {
   return event ? `${beijingDotDate(event.start)}  ${scheduleTitle(event.title)}` : '';
 }

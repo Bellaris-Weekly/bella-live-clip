@@ -1,12 +1,17 @@
-import {signal} from '@preact/signals';
+import {computed, signal} from '@preact/signals';
+import {formatDate} from '../shared/format.js';
 
 // Everything the panel shows. Controllers write here; components only read and call actions.
-export function createStore({member, exportMode}) {
+export function createStore({member, exportMode, observedRoute = null}) {
+  const page = signal('library');
+  const record = signal(null);
+  const route = signal(observedRoute);
+  const loadedRoute = signal(null);
   return {
     open: signal(false),
     settingsOpen: signal(false),
     feedbackOpen: signal(false),
-    page: signal('library'),
+    page,
     busy: signal(false),
     stopping: signal(false),
     ready: signal(false),
@@ -20,20 +25,38 @@ export function createStore({member, exportMode}) {
     records: signal([]),
     libraryLoaded: signal(false),
     libraryNote: signal(''),
-    currentVideo: signal(false),
+    observedRoute: route,
+    loadedRoute,
+    currentVideo: computed(() => Boolean(route.value) && !(page.value === 'edit' && loadedRoute.value === route.value)),
     offline: signal({title: '', reason: ''}),
-    record: signal(null),
-    recordMeta: signal(''),
+    record,
+    recordMeta: computed(() => {
+      const current = record.value;
+      if (!current) return '';
+      return (
+        current.kind === 'submission'
+          ? [
+              current.uploader,
+              current.partTitle ? `P${current.part} · ${current.partTitle}` : '',
+              current.qualityLabel ? `导出 ${current.qualityLabel}` : '',
+            ]
+          : [current.member, Number.isFinite(current.start) ? formatDate(current.start) : '', current.schedule?.type]
+      )
+        .filter(Boolean)
+        .join(' · ');
+    }),
     paused: signal(true),
     clock: signal('00:00 / 00:00'),
     segments: signal([]),
     segmentIndex: signal(0),
+    selection: signal({start: 0, end: 1}),
     whole: signal(false),
     exportMode: signal(exportMode),
     estimate: signal(''),
     duration: signal(''),
     zoom: signal(''),
     view: signal({start: 0, end: 1}),
+    panelShortcut: signal(null),
     // Internal build only: {marks, composer}, set once they exist.
     extras: signal(null),
     identity: signal(null),

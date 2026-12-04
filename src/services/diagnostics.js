@@ -104,6 +104,7 @@ async function post(request, endpoint, body) {
       data: body,
       timeout: POST_TIMEOUT,
       gmTimeout: 8000,
+      unrefTimeout: true,
       onError: () => ({status: 0}),
       onAbort: () => ({status: null}),
     });
