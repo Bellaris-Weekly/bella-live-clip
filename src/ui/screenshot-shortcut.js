@@ -287,7 +287,10 @@ function createScreenshotShortcut({document: doc, clientId, read = () => null, w
       if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229) return;
       if (
         [event.target, ...(event.composedPath?.() || [])].some(
-          target => ['INPUT', 'TEXTAREA', 'SELECT'].includes(target?.tagName) || target?.isContentEditable,
+          target =>
+            ['INPUT', 'TEXTAREA', 'SELECT'].includes(target?.tagName) ||
+            target?.isContentEditable ||
+            target?.getAttribute?.('role') === 'combobox',
         )
       )
         return;
