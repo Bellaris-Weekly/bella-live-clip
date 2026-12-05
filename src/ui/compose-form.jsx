@@ -549,6 +549,20 @@ export function TemplateForm({form, disabled = false}) {
   }, [current.focusRequest?.seq]);
 
   const titleCount = [...templateView(current.texts.title, current.liveVars).text].length;
+  const sourcePreview =
+    current.copyright === '2' ? templateView(current.texts.source, current.liveVars).text.trim() : '';
+  const descField = (
+    <TemplateField
+      as="textarea"
+      data-desc=""
+      rows={3}
+      disabled={archiveDisabled}
+      value={current.texts.desc}
+      values={current.liveVars}
+      maxLength={TEXT_LIMITS.desc}
+      onChange={value => form.setText('desc', value)}
+    />
+  );
 
   return (
     <div id="composeForm" class="form-fields">
@@ -639,16 +653,16 @@ export function TemplateForm({form, disabled = false}) {
         </div>
         <div class="field">
           <label>简介</label>
-          <TemplateField
-            as="textarea"
-            data-desc=""
-            rows={3}
-            disabled={archiveDisabled}
-            value={current.texts.desc}
-            values={current.liveVars}
-            maxLength={TEXT_LIMITS.desc}
-            onChange={value => form.setText('desc', value)}
-          />
+          {sourcePreview ? (
+            <div class="desc-box">
+              <div class="desc-source-preview" data-desc-source-preview="" aria-label="转载来源首行预览">
+                {sourcePreview}
+              </div>
+              {descField}
+            </div>
+          ) : (
+            descField
+          )}
         </div>
         <div class="field" data-live-label="" hidden={!current.needs.live}>
           <label>直播</label>

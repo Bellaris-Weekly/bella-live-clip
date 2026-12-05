@@ -938,3 +938,34 @@ test('cover preset storage failure keeps the editor and unsaved style available'
   assert.equal(f.api.cover.presets.value.length, 1);
   assert.equal(f.api.cover.state.value.text.color, '#112233');
 });
+
+test('previews resolved repost source above the description only for repost archives with source text', async t => {
+  const f = fixture({account_mid: 7}, [
+    {
+      ...templates[0],
+      payload: {...templates[0].payload, source: '直播间 {live_date} {live_title}'},
+    },
+  ]);
+  t.after(() => {
+    f.api.dispose();
+    f.w.close();
+  });
+  f.api.actions.start();
+  await until(() => !f.field('confirm').disabled);
+  const preview = () => f.root.querySelector('[data-desc-source-preview]');
+  assert.equal(preview()?.textContent, '直播间 1970.1.2 排期标题');
+  assert.ok(preview().compareDocumentPosition(f.field('desc')) & f.w.Node.DOCUMENT_POSITION_FOLLOWING);
+  assert.equal(f.field('desc').value, '1970.1.2  排期标题 视频二创组——成员');
+
+  type(f.field('source'), '   ');
+  await tick();
+  assert.equal(preview(), null);
+
+  type(f.field('source'), '直播间 {live_date}');
+  await tick();
+  assert.equal(preview()?.textContent, '直播间 1970.1.2');
+
+  choose(f.field('copyright'), '1');
+  await tick();
+  assert.equal(preview(), null);
+});
