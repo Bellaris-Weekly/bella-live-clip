@@ -625,11 +625,27 @@ test('later songs of the live go into its collection without covers or archive f
   assert.equal(f.field('template').value, '5');
   assert.equal(f.field('target').value, '');
   assert.equal(f.field('archive').hidden, false);
+  assert.ok(root(f).querySelector('.cover-bar'));
+  assert.ok(root(f).querySelector('.cover-lower'));
   // Switching to an empty-titled template and back to appending must not leave a blocking required field.
   choose(f.field('template'), '6');
   await tick();
   choose(f.field('target'), '0');
   await tick();
+  assert.ok(root(f).querySelector('.compose-cover'));
+  assert.ok(root(f).querySelector('[data-cover-canvas]'));
+  assert.equal(root(f).querySelector('.cover-bar'), null);
+  assert.equal(root(f).querySelector('.cover-lower'), null);
+  assert.ok(root(f).querySelector('[data-cover-append-note]'));
+  // Switching back to a new archive restores the cover controls, and returning to append hides them again.
+  choose(f.field('target'), 'new');
+  await tick();
+  assert.ok(root(f).querySelector('.cover-bar'));
+  assert.ok(root(f).querySelector('.cover-lower'));
+  choose(f.field('target'), '0');
+  await tick();
+  assert.equal(root(f).querySelector('.cover-bar'), null);
+  assert.equal(root(f).querySelector('.cover-lower'), null);
   assert.equal(f.field('title').disabled, true);
   assert.equal(root(f).querySelector('form').checkValidity(), true);
   f.field('confirm').click();

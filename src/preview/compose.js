@@ -458,7 +458,7 @@ export function createComposer({
   window.addEventListener('beforeunload', beforeUnload);
   // A pasted image becomes the cover being edited, unless it is going into a text field.
   const paste = async event => {
-    if (!view.value.open || view.value.locked || isEditing(event)) return;
+    if (!view.value.open || view.value.locked || templateForm.view.value.appending || isEditing(event)) return;
     const file = [...(event.clipboardData?.files || [])].find(item => item.type.startsWith('image/'));
     if (!file) return;
     event.preventDefault();

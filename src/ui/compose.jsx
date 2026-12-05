@@ -42,7 +42,8 @@ function ClipPreview({url, open}) {
 // The second step after cutting: the whole editor area goes to the cover and the form.
 export function ComposeSheet({composer}) {
   const view = composer?.view.value || {open: false, locked: true},
-    actions = composer?.actions || {};
+    actions = composer?.actions || {},
+    appending = Boolean(composer?.form?.view.value.appending);
   return (
     <form
       class="compose"
@@ -81,8 +82,8 @@ export function ComposeSheet({composer}) {
         </div>
       ) : null}
       <div class="compose-grid">
-        <section class="compose-cover" aria-label="封面">
-          {composer && <CoverEditor cover={composer.cover} disabled={view.locked} />}
+        <section class="compose-cover" aria-label={appending ? '画面' : '封面'}>
+          {composer && <CoverEditor cover={composer.cover} disabled={view.locked} appending={appending} />}
         </section>
         <section class="compose-side">
           <div class="compose-body">

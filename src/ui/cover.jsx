@@ -60,7 +60,7 @@ function useRepaint(ref, draw, deps) {
   }, deps);
 }
 
-function Stage({cover, state, active, disabled}) {
+function Stage({cover, state, active, disabled, readOnly = false}) {
   const canvas = useRef(null),
     box = useRef(null),
     drag = useRef(null);
@@ -69,7 +69,12 @@ function Stage({cover, state, active, disabled}) {
   const out = OUTPUTS[active];
   const layer = layerOf(state, active),
     source = sourceOf(state, layer);
-  useRepaint(canvas, element => (box.current = paint(element, state, active, guides || {})), [state, active, guides]);
+  useRepaint(canvas, element => (box.current = paint(element, state, active, readOnly ? null : guides || {})), [
+    state,
+    active,
+    guides,
+    readOnly,
+  ]);
   const point = event => {
     const bounds = canvas.current.getBoundingClientRect();
     return {
@@ -159,7 +164,9 @@ function Stage({cover, state, active, disabled}) {
         data-cover-canvas
         // Same height as the 16:9 stage: 4:3 is three quarters as wide.
         style={{width: `${(out.ratio / OUTPUTS.wide.ratio) * 100}%`}}
-        aria-label={`${out.label} 封面：拖动画面调整位置，滚轮缩放；拖动文字移动，拖右下角圆点改大小`}
+        aria-label={
+          readOnly ? '画面预览' : `${out.label} 封面：拖动画面调整位置，滚轮缩放；拖动文字移动，拖右下角圆点改大小`
+        }
         onPointerDown={down}
         onPointerMove={move}
         onPointerUp={up}
@@ -271,32 +278,41 @@ function Toolbar({cover, state, active, disabled}) {
   );
 }
 
-export function CoverEditor({cover, disabled}) {
+export function CoverEditor({cover, disabled, appending = false}) {
   const state = cover.state.value,
-    active = cover.active.value,
+    active = appending ? 'wide' : cover.active.value,
     notice = cover.notice.value;
   const source = sourceOf(state, layerOf(state, active));
   return (
     <div class="cover-editor">
-      <Stage cover={cover} state={state} active={active} disabled={disabled} />
-      {notice && source && (
-        <p class="cover-notice" role="status">
-          {notice}
+      <Stage cover={cover} state={state} active={active} disabled={disabled || appending} readOnly={appending} />
+      {appending ? (
+        <p class="hint" data-cover-append-note>
+          追加到已有稿件，不会修改原稿封面。
         </p>
+      ) : (
+        <>
+          {notice && source && (
+            <p class="cover-notice" role="status">
+              {notice}
+            </p>
+          )}
+          {!notice && cover.lowResolution(active) && (
+            <p class="cover-notice" role="status">
+              放得太大了，{OUTPUTS[active].label} 封面会有些模糊。
+            </p>
+          )}
+          <Toolbar cover={cover} state={state} active={active} disabled={disabled} />
+          <div class="cover-lower">
+            <Ratios cover={cover} state={state} active={active} />
+            <TextTools cover={cover} state={state} active={active} disabled={disabled} />
+          </div>
+          <p class="hint">
+            拖动画面调整位置，滚轮缩放；拖动文字移动，拖右下角圆点改大小。也可以把图片拖进来，或直接粘贴（⌘V /
+            Ctrl+V）。
+          </p>
+        </>
       )}
-      {!notice && cover.lowResolution(active) && (
-        <p class="cover-notice" role="status">
-          放得太大了，{OUTPUTS[active].label} 封面会有些模糊。
-        </p>
-      )}
-      <Toolbar cover={cover} state={state} active={active} disabled={disabled} />
-      <div class="cover-lower">
-        <Ratios cover={cover} state={state} active={active} />
-        <TextTools cover={cover} state={state} active={active} disabled={disabled} />
-      </div>
-      <p class="hint">
-        拖动画面调整位置，滚轮缩放；拖动文字移动，拖右下角圆点改大小。也可以把图片拖进来，或直接粘贴（⌘V / Ctrl+V）。
-      </p>
     </div>
   );
 }
