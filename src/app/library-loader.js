@@ -1,22 +1,5 @@
-function waitFor(promise, signal) {
-  if (!signal) return promise;
-  signal.throwIfAborted();
-  return new Promise((resolve, reject) => {
-    const abort = () => reject(signal.reason);
-    const cleanup = () => signal.removeEventListener('abort', abort);
-    signal.addEventListener('abort', abort, {once: true});
-    promise.then(
-      value => {
-        cleanup();
-        resolve(value);
-      },
-      error => {
-        cleanup();
-        reject(error);
-      },
-    );
-  });
-}
+import {raceAbort} from '../shared/abortable-wait.js';
+import {createLimiter} from '../shared/concurrent.js';
 
 // Replays reach back 14 days, so any list up to that age is still worth showing at once.
 const FRESH_FOR = 5 * 60 * 1000,
@@ -39,18 +22,32 @@ export function createLibraryLoader({
 
   function get(member) {
     const id = member.id;
-    if (!cache.has(id)) {
+    const current = cache.get(id);
+    if (current && now() - current.time >= FRESH_FOR && current.ready) {
+      const expired = {
+        ...current,
+        records: current.records.filter(record => !record.live),
+        ready: false,
+        stale: true,
+      };
+      cache.set(id, expired);
+    }
+    const existing = cache.get(id);
+    if (!existing?.ready && !existing?.pending) {
       const saved = store?.read(id);
       const age = now() - saved?.time;
       if (Array.isArray(saved?.records) && age >= 0 && age < KEEP_FOR) {
         const stale = age >= FRESH_FOR;
-        cache.set(id, {
-          records: stale ? saved.records.filter(record => !record.live) : saved.records,
-          failed: false,
-          liveFailed: false,
-          ready: !stale,
-          stale,
-        });
+        if (!existing || !stale || saved.time > (existing.time ?? 0)) {
+          cache.set(id, {
+            records: stale ? saved.records.filter(record => !record.live) : saved.records,
+            failed: false,
+            liveFailed: false,
+            ready: !stale,
+            stale,
+            time: saved.time,
+          });
+        }
       }
     }
     return cache.get(id) || null;
@@ -59,7 +56,7 @@ export function createLibraryLoader({
   function load(member, {refresh = false, signal} = {}) {
     const id = member.id;
     const cached = get(member);
-    if (!refresh && cached?.ready) return waitFor(Promise.resolve(cached), signal);
+    if (!refresh && cached?.ready) return raceAbort(Promise.resolve(cached), signal);
 
     let request = requests.get(id);
     if (refresh) request?.controller.abort();
@@ -87,14 +84,21 @@ export function createLibraryLoader({
           records = current ? [current, ...history.filter(record => record.key !== current.key)] : history;
         }
         controller.signal.throwIfAborted();
-        const base = {records, failed: false, liveFailed, ready: false, pending: true};
+        const base = {records, failed: false, liveFailed, ready: false, pending: true, time: now()};
         if (backgroundEnrichment) cache.set(id, base);
         resolveEarly(base);
         const result = await schedules.enrich(records, {signal: controller.signal, refresh});
         controller.signal.throwIfAborted();
-        const next = {records: result.records, failed: result.failed, liveFailed, ready: !result.failed && !liveFailed};
+        const timestamp = now();
+        const next = {
+          records: result.records,
+          failed: result.failed,
+          liveFailed,
+          ready: !result.failed && !liveFailed,
+          time: timestamp,
+        };
         cache.set(id, next);
-        if (next.ready) store?.write(id, {time: now(), records: next.records});
+        if (next.ready) store?.write(id, {time: timestamp, records: next.records});
         if (backgroundEnrichment) onUpdate(member, next);
         return next;
       })();
@@ -108,16 +112,30 @@ export function createLibraryLoader({
       };
       promise.then(cleanup, cleanup);
     }
-    return waitFor(backgroundEnrichment ? request.early : request.promise, signal);
+    return raceAbort(backgroundEnrichment ? request.early : request.promise, signal);
   }
 
   function preload(member) {
     return load(member).catch(() => null);
   }
 
+  function preloadAll(members, concurrency = 2) {
+    const limit = createLimiter(concurrency);
+    return Promise.all(
+      members.map(member =>
+        get(member)?.ready ? Promise.resolve(get(member)) : limit.run(() => requestComplete(member)),
+      ),
+    );
+  }
+
+  function requestComplete(member) {
+    load(member).catch(() => null);
+    return (requests.get(member.id)?.promise ?? Promise.resolve(get(member))).catch(() => null);
+  }
+
   function abortAll() {
     controllers.forEach(controller => controller.abort());
   }
 
-  return {load, preload, get, abortAll};
+  return {load, preload, preloadAll, get, abortAll};
 }

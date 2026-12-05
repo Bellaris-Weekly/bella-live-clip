@@ -158,22 +158,38 @@ export function matchSessions(records, calendars, now = Date.now() / 1000) {
 }
 
 export class ScheduleService {
-  constructor(request) {
+  constructor(request, store = null) {
     this.request = request;
+    this.store = store;
     this.calendars = new Map();
     this.inflight = new Map();
   }
 
+  readCached(month, now = Date.now()) {
+    const memory = this.calendars.get(month);
+    if (memory && now - memory.time < CACHE_TIME) return memory.events;
+    const saved = this.store?.read(month);
+    if (Array.isArray(saved?.events) && now - saved.time >= 0 && now - saved.time < CACHE_TIME) {
+      this.calendars.set(month, saved);
+      return saved.events;
+    }
+    return null;
+  }
+
   async calendar(month, {signal, refresh} = {}) {
     signal?.throwIfAborted();
-    const cached = this.calendars.get(month);
-    if (!refresh && cached && Date.now() - cached.time < CACHE_TIME) return cached.events;
-    if (!refresh && this.inflight.has(month)) return raceAbort(this.inflight.get(month), signal);
+    if (!refresh) {
+      const cached = this.readCached(month);
+      if (cached) return cached;
+      if (this.inflight.has(month)) return raceAbort(this.inflight.get(month), signal);
+    }
     const pending = (async () => {
       const {data} = await this.request(`${CALENDAR}/calendar-${month}.ics`, {auth: false, signal});
       signal?.throwIfAborted();
       const events = parseCalendar(data);
-      this.calendars.set(month, {events, time: Date.now()});
+      const entry = {events, time: Date.now()};
+      this.calendars.set(month, entry);
+      this.store?.write(month, entry);
       return events;
     })();
     if (!refresh) {

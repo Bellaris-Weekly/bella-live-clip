@@ -606,31 +606,51 @@ fieldset {
 /* ---------- Launcher ---------- */
 #launcher {
   position: fixed;
-  right: 22px;
-  bottom: 46px;
+  right: 0;
+  bottom: 180px;
   z-index: 2147483638;
   display: flex;
   align-items: center;
+  gap: 4px;
   height: 48px;
-  padding: 0 4px;
-  border-radius: 999px;
+  padding: 0 10px 0 6px;
+  border-radius: 999px 0 0 999px;
   background: hsl(var(--card));
   color: hsl(var(--foreground));
-  box-shadow: var(--shadow-floating);
+  box-shadow:
+    -2px 4px 16px rgb(15 23 42 / 0.12),
+    0 1px 3px rgb(15 23 42 / 0.08);
   border: 1px solid hsl(var(--border) / 0.7);
+  border-right: 0;
   touch-action: none;
   user-select: none;
-  animation: rise var(--spring-smooth-duration) var(--spring-smooth) both;
+  transform: translateX(calc(100% - 24px));
+  transition:
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 220ms ease;
+  will-change: transform;
+  animation: fade 180ms ease both;
+}
+#launcher:hover,
+#launcher:focus-within,
+#launcher[data-dragging='true'] {
+  transform: translateX(0);
+  box-shadow: var(--shadow-floating);
 }
 #launcher > button {
-  width: 40px;
-  height: 40px;
-  min-height: 40px;
+  width: 36px;
+  height: 36px;
+  min-height: 36px;
   padding: 0;
+  border-radius: 50%;
   background: transparent;
 }
 #launcher > button:hover:not(:disabled) {
   background: hsl(var(--accent));
+}
+#launcher > #openPanel:hover:not(:disabled) {
+  background: transparent;
+  filter: brightness(1.05);
 }
 #launcher .split {
   width: 1px;
@@ -640,8 +660,8 @@ fieldset {
 #launcher[data-busy='true'] .brand-mark::after {
   content: '';
   position: absolute;
-  top: -2px;
-  right: -2px;
+  top: -1px;
+  right: -1px;
   width: 9px;
   height: 9px;
   border-radius: 50%;
@@ -665,10 +685,14 @@ fieldset {
   stroke-width: 2.2;
 }
 #launcher .brand-mark {
-  width: 28px;
-  height: 28px;
+  width: 34px;
+  height: 34px;
   border-radius: 50%;
-  font-size: 13px;
+  font-size: 14px;
+}
+#launcher .brand-mark .icon-svg {
+  width: 18px;
+  height: 18px;
 }
 
 /* ---------- Panel ---------- */

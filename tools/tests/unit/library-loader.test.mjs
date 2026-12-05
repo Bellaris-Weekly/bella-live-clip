@@ -395,3 +395,36 @@ test('two-week-old, malformed and partial lists are not trusted', async () => {
   await loader.load(member);
   assert.equal(store.writes.length, 0, 'a list missing live status is not shared');
 });
+
+test('preloadAll warms every member with bounded concurrency and picks up fresher cross-tab store entries', async () => {
+  let active = 0,
+    peak = 0;
+  const saved = new Map();
+  let clock = 1000;
+  const loader = createLibraryLoader({
+    backgroundEnrichment: true,
+    now: () => clock,
+    store: {read: id => saved.get(id) ?? null, write: (id, value) => saved.set(id, value)},
+    api: {
+      history: async m => {
+        peak = Math.max(peak, ++active);
+        await new Promise(resolve => setTimeout(resolve, 10));
+        active--;
+        return [{key: `${m.id}-1`}];
+      },
+      current: async () => null,
+    },
+    schedules: {enrich: async list => ({records: list, failed: false})},
+  });
+  await loader.preloadAll([{id: 'bella'}, {id: 'diana'}, {id: 'eileen'}, {id: 'ava'}, {id: 'sinuo'}], 2);
+  assert.equal(peak, 2);
+  assert.equal(saved.size, 5);
+  assert.equal(loader.get({id: 'diana'}).ready, true);
+
+  // After local cache expires, a fresh write from another tab is adopted without network requests.
+  clock += 6 * 60 * 1000;
+  saved.set('diana', {time: clock - 10_000, records: [{key: 'from-other-tab'}]});
+  const adopted = loader.get({id: 'diana'});
+  assert.equal(adopted.ready, true);
+  assert.equal(adopted.records[0].key, 'from-other-tab');
+});

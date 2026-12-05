@@ -608,15 +608,58 @@ for (const url of ['https://www.bilibili.com/', 'https://live.bilibili.com/999']
     assert.equal(f.scenario.store.record.value.key, record.key);
   });
 
-test('不打开面板不发账号请求；鼠标移到入口才准备列表，只准备一次', async () => {
+test('后台预热全成员列表与当前直播间，打开面板和切换成员直接复用且不锁死界面', async () => {
   const f = start({url: 'https://www.bilibili.com/'}),
     launcher = f.$('launcher');
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(f.scenario.historyCalls ?? 0, 0);
   launcher.listeners.pointerenter();
   launcher.listeners.focusin();
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(f.scenario.historyCalls, 1);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.scenario.historyCalls, 5, '五位成员各自只预热一次');
+  await f.app.open();
+  assert.equal(f.scenario.historyCalls, 5, '打开面板直接复用预热结果');
+  const nextMember =
+    f.scenario.store.member.value.id === 'bella'
+      ? {id: 'diana', room: 22637261, color: '#E799B0'}
+      : {id: 'bella', room: 22632424, color: '#DB7D74'};
+  f.scenario.actions.selectMember(nextMember);
+  assert.equal(f.scenario.store.busy.value, false, '切换已缓存成员不进入阻塞加载态');
+  assert.equal(f.scenario.historyCalls, 5);
+
+  let currentCalls = 0,
+    clipCalls = 0;
+  const liveRecord = {
+    key: 'live-warm',
+    uid: 1,
+    room: 22637261,
+    member: '嘉然',
+    title: '直播',
+    start: 1000,
+    end: 1100,
+    live: true,
+  };
+  const livePage = start({
+    url: 'https://live.bilibili.com/22637261',
+    current: async source => {
+      if (source.room === 22637261) {
+        currentCalls++;
+        return liveRecord;
+      }
+      return null;
+    },
+    clips: async () => {
+      clipCalls++;
+      return [{start_time: 1000, end_time: 1100, stream: 'https://media.example/live.m3u8'}];
+    },
+  });
+  livePage.$('launcher').listeners.pointerenter();
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  const warmedCurrent = currentCalls;
+  assert.ok(warmedCurrent >= 1);
+  assert.equal(clipCalls, 1, '打开面板前已预热直播分段列表');
+  await livePage.app.open();
+  assert.equal(clipCalls, 1, '打开直播剪辑直接复用已预热分段，不重复请求');
 });
 
 test('打开失败的录像刷新时重新打开；回放地址更新不打断大小预估', async () => {

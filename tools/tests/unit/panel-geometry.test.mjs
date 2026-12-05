@@ -86,3 +86,53 @@ test('固定尺寸浮窗支持点击与拖拽阈值判定，并在视口缩小�
   assert.equal(launcher.style.top, '360px');
   handle();
 });
+
+test('右侧贴边抽屉入口仅沿纵向拖拽夹紧，保持贴靠右边缘并标记拖拽展开态', t => {
+  const dom = new JSDOM('<!doctype html><div id="launcher"><button id="openPanel"></button></div>');
+  t.after(() => dom.window.close());
+  const prevWindow = globalThis.window,
+    prevInnerW = globalThis.innerWidth,
+    prevInnerH = globalThis.innerHeight;
+  globalThis.window = dom.window;
+  globalThis.innerWidth = 1000;
+  globalThis.innerHeight = 600;
+  t.after(() => {
+    globalThis.window = prevWindow;
+    globalThis.innerWidth = prevInnerW;
+    globalThis.innerHeight = prevInnerH;
+  });
+
+  const launcher = dom.window.document.getElementById('launcher');
+  const button = dom.window.document.getElementById('openPanel');
+  let box = {left: 976, top: 300, width: 52, height: 48};
+  launcher.getBoundingClientRect = () => ({...box, right: box.left + box.width, bottom: box.top + box.height});
+
+  const saved = new Map([['launcher', {left: 120, top: 240}]]);
+  const handle = createFloatingWindow({
+    element: launcher,
+    get: (k, fallback) => saved.get(k) ?? fallback,
+    set: (k, v) => saved.set(k, v),
+    key: 'launcher',
+    resizable: false,
+    axis: 'y',
+    margin: 12,
+    dragThreshold: 4,
+  });
+
+  assert.equal(launcher.style.right, '0px', '历史二维坐标迁移后仍贴靠右边缘');
+  assert.equal(launcher.style.left, 'auto');
+  assert.equal(launcher.style.top, '240px');
+  box.top = 240;
+
+  button.dispatchEvent(
+    new dom.window.MouseEvent('pointerdown', {button: 0, clientX: 990, clientY: 250, bubbles: true}),
+  );
+  launcher.dispatchEvent(new dom.window.MouseEvent('pointermove', {clientX: 800, clientY: 700, bubbles: true}));
+  assert.equal(launcher.dataset.dragging, 'true');
+  assert.equal(launcher.style.right, '0px');
+  assert.equal(launcher.style.top, '540px');
+  launcher.dispatchEvent(new dom.window.MouseEvent('pointerup', {bubbles: true}));
+  assert.equal(launcher.dataset.dragging, undefined);
+  assert.deepEqual(saved.get('launcher'), {top: 540});
+  handle();
+});

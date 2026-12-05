@@ -821,3 +821,56 @@ test('a live snapshot reopens for polling, restores frame-exact durations and ke
   );
   assert.match(next, /#EXT-X-ENDLIST/);
 });
+
+test('fullscreen native seeks keep the existing frame visible without blacking out or tripping reload recovery', async () => {
+  const overStates = [];
+  const loading = {
+    hidden: true,
+    textContent: '',
+    classList: {
+      toggle(name, force) {
+        if (name === 'over') overStates.push(Boolean(force));
+      },
+    },
+  };
+  const root = {fullscreenElement: null};
+  const f = playerFixture(async () => [{start_time: 1000, end_time: 2000, stream: 'live.m3u8'}], {loading});
+  f.video.getRootNode = () => root;
+  await f.player.load({start: 1000, end: 2000, live: true}, new AbortController().signal);
+  f.player.seek(20);
+  const hls = f.instances[0];
+  hls.events.get('hlsManifestParsed')();
+  hls.events.get('hlsLevelLoaded')(null, {
+    details: {
+      fragments: [
+        {start: 0, duration: 10, sn: 1},
+        {start: 10, duration: 10, sn: 2},
+        {start: 20, duration: 10, sn: 3},
+      ],
+    },
+  });
+  f.video.readyState = 2;
+  f.video.dispatchEvent(new Event('loadeddata'));
+  assert.equal(loading.hidden, true);
+
+  // Enter fullscreen and drag native progress bar onto a fragment boundary while readyState drops to 1.
+  root.fullscreenElement = f.video;
+  f.video.dispatchEvent(new Event('play'));
+  assert.equal(hls.config.maxBufferLength, 12);
+  f.video.dispatchEvent(new Event('pause'));
+  assert.equal(hls.config.maxBufferLength, 12, 'fullscreen pause during scrub keeps playback buffer');
+
+  for (let i = 0; i < 3; i++) hls.events.get('hlsFragLoaded')(null, {frag: {sn: 2}});
+  overStates.length = 0;
+  f.video.readyState = 1;
+  f.video.currentTime = 10.02;
+  f.video.dispatchEvent(new Event('seeking'));
+  assert.equal(f.video.currentTime, 10.1, 'native fullscreen seek avoids mid-GOP boundary gap');
+  f.video.onwaiting();
+  assert.deepEqual(overStates, [true], 'waiting during seek stays transparent over the last presented frame');
+
+  // Prior fragment loads before the user's native seek must not trigger MediaSource teardown.
+  hls.events.get('hlsFragLoaded')(null, {frag: {sn: 2}});
+  assert.equal(f.instances.length, 1, 'native seek resets reload counter instead of rebuilding hls');
+  f.player.destroy();
+});

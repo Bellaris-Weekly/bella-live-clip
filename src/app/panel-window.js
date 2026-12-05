@@ -28,7 +28,8 @@ export function createPanelWindow({root, get, set}) {
     set,
     key: 'launcher',
     resizable: false,
-    margin: 0,
+    axis: 'y',
+    margin: 12,
     dragThreshold: 4,
   });
   return {

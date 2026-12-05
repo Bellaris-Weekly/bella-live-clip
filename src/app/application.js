@@ -36,6 +36,7 @@ import {createThumbnails} from '../media/thumbnails.js';
 import {sharePlaylists} from '../services/shared-playlists.js';
 import {estimateRecordingRate, estimateSelectionBytes, estimateSubmissionBytes} from '../media/recording-estimate.js';
 import {MEMBERS, hasSchedule, roomIdFromUrl} from '../domain/records.js';
+import {raceAbort} from '../shared/abortable-wait.js';
 import {clamp} from '../shared/math.js';
 import {formatDuration, formatTimeRange, formatBytes, formatTime} from '../shared/format.js';
 
@@ -66,14 +67,16 @@ export function createApp({
   };
   syncTheme();
   const readPageUrl = typeof pageUrl === 'function' ? pageUrl : () => pageUrl;
-  const room = roomIdFromUrl(readPageUrl()),
-    submissions = createSubmissionService(submissionRequest);
+  const currentRoomId = () => roomIdFromUrl(readPageUrl());
+  let observedRoom = currentRoomId();
+  const submissions = createSubmissionService(submissionRequest);
   let marks, composer;
   const allowed = () => !preview || Boolean(studio?.identity());
   // Live clips default to lossless; video clips keep their exact cut, as they always have.
   const exportModes = {live: get('exportMode.live', 'copy'), submission: get('exportMode.submission', 'precise')};
   const store = createStore({
-    member: MEMBERS.find(m => m.room === room) || MEMBERS.find(m => m.id === get('member', 'bella')) || MEMBERS[0],
+    member:
+      MEMBERS.find(m => m.room === observedRoom) || MEMBERS.find(m => m.id === get('member', 'bella')) || MEMBERS[0],
     exportMode: exportModes.live,
     observedRoute: parseSubmissionUrl(readPageUrl())?.key ?? null,
   });
@@ -95,6 +98,7 @@ export function createApp({
     playerKind = null,
     jobKind = null,
     pendingRoute = false,
+    pendingRoom = false,
     submissionThumbnails = false,
     initialized = false,
     controller = null,
@@ -202,7 +206,10 @@ export function createApp({
   const $ = id => root.getElementById(id),
     video = $('fullVideo');
   const unbindPreviewCorners = bindPreviewCorners($('playerWrap'));
-  const schedules = new ScheduleService(api.request);
+  const schedules = new ScheduleService(api.request, {
+    read: month => get(`schedule.${month}`, null),
+    write: (month, value) => set(`schedule.${month}`, value),
+  });
   const libraries = createLibraryLoader({
     api,
     schedules,
@@ -302,11 +309,29 @@ export function createApp({
     return {...storyboard.reader, dispose() {}};
   }
   const playlists = sharePlaylists(mediaRequest);
+  let prewarmController = new AbortController(),
+    prewarmTimer = null,
+    librariesWarmed = false,
+    warmedRoom = null,
+    warmedClips = null;
+  const readClips = async (owner, start, end, signal) => {
+    const parts = await api.clips(owner, start, end, signal);
+    return recordingStreams(owner, parts, playlists.request, signal);
+  };
   const mediaApi = {
     request: playlists.request,
     async clips(owner, start, end, signal) {
-      const parts = await api.clips(owner, start, end, signal);
-      return recordingStreams(owner, parts, playlists.request, signal);
+      if (start === 0 && warmedClips?.key === owner.key && Date.now() - warmedClips.time < 20_000) {
+        const pending = warmedClips.promise;
+        warmedClips = null;
+        try {
+          return await raceAbort(pending, signal);
+        } catch (error) {
+          signal?.throwIfAborted();
+          if (error?.name === 'AbortError') throw error;
+        }
+      }
+      return readClips(owner, start, end, signal);
     },
   };
   const blacklistCache = {
@@ -602,6 +627,9 @@ export function createApp({
       if (pendingRoute) {
         pendingRoute = false;
         if (isOpen()) void currentVideo();
+      } else if (pendingRoom) {
+        pendingRoom = false;
+        if (isOpen()) void currentRoom();
       }
     }
   }
@@ -640,7 +668,6 @@ export function createApp({
     timeline.stop();
     player?.clear();
     thumbnails.clear();
-    playlists.clear();
     storyboard?.reader.dispose?.();
     storyboard = null;
     updateClock(0);
@@ -666,6 +693,31 @@ export function createApp({
     showPage('library');
     renderCards();
     const selected = member();
+    if (!refresh) {
+      const cached = libraries.get(selected);
+      if (cached?.ready) {
+        diagnostics.begin('library_load', {pageUrl: readPageUrl(), record: {room: selected.room}}).finish?.();
+        showScheduleResult(cached);
+        return;
+      }
+      if (cached) {
+        // Cached cards are already on screen; refresh behind them without locking controls.
+        const diagnostic = diagnostics.begin('library_load', {pageUrl: readPageUrl(), record: {room: selected.room}});
+        void libraries
+          .load(selected)
+          .then(result => {
+            diagnostic.finish?.();
+            if (member() === selected && store.page.value === 'library' && isOpen()) {
+              renderCards();
+              showScheduleResult(libraries.get(selected) || result);
+            }
+          })
+          .catch(error => {
+            diagnostic.fail(error);
+          });
+        return;
+      }
+    }
     await job(
       async signal => {
         status('正在加载场次…');
@@ -780,16 +832,99 @@ export function createApp({
       {action: 'record_load', record: next},
     );
   }
+  function warmRoom(roomId) {
+    if (!roomId || !allowed()) return null;
+    if (warmedRoom?.room === roomId && Date.now() - warmedRoom.time < 30_000) return warmedRoom.promise;
+    const source = MEMBERS.find(m => m.room === roomId) || {room: roomId, name: '当前直播间'};
+    const signal = prewarmController.signal;
+    const promise = (async () => {
+      const next = await api.current(source, signal, {allowOffline: true});
+      if (next && !signal.aborted) {
+        const end = Math.max(1, (next.live ? Math.floor(Date.now() / 1000) : next.end) - next.start);
+        const clipsPromise = readClips(next, 0, end, signal);
+        warmedClips = {key: next.key, time: Date.now(), promise: clipsPromise};
+        void clipsPromise
+          .then(streams => {
+            const active = next.live ? streams.at(-1) : streams[0];
+            if (active?.stream && !signal.aborted) void playlists.request(active.stream, {signal}).catch(() => {});
+          })
+          .catch(() => {
+            if (warmedClips?.promise === clipsPromise) warmedClips = null;
+          });
+      }
+      return next;
+    })();
+    promise.catch(() => {
+      if (warmedRoom?.promise === promise) warmedRoom = null;
+    });
+    warmedRoom = {room: roomId, time: Date.now(), promise};
+    return promise;
+  }
+  function clearPrewarmTimer() {
+    if (prewarmTimer === null) return;
+    if (typeof window.cancelIdleCallback === 'function') window.cancelIdleCallback(prewarmTimer);
+    else clearTimeout(prewarmTimer);
+    prewarmTimer = null;
+  }
+  function runPrewarm() {
+    clearPrewarmTimer();
+    if (!allowed()) return;
+    const roomId = currentRoomId();
+    if (roomId) void warmRoom(roomId);
+    if (!librariesWarmed) {
+      librariesWarmed = true;
+      const ordered = [member(), ...MEMBERS.filter(item => item.id !== member().id)];
+      void libraries.preloadAll(ordered).then(() => {
+        if (store.page.value === 'library' && isOpen()) {
+          renderCards();
+          const loaded = libraries.get(member());
+          if (loaded) showScheduleResult(loaded);
+        }
+      });
+    }
+  }
+  function schedulePrewarm() {
+    if (!allowed() || prewarmTimer !== null || librariesWarmed) return;
+    if (typeof window.requestIdleCallback === 'function') {
+      prewarmTimer = window.requestIdleCallback(
+        () => {
+          prewarmTimer = null;
+          runPrewarm();
+        },
+        {timeout: 500},
+      );
+    } else {
+      prewarmTimer = setTimeout(() => {
+        prewarmTimer = null;
+        runPrewarm();
+      }, 60);
+      prewarmTimer?.unref?.();
+    }
+  }
   const offline = (title, reason) => (store.offline.value = {title, reason});
   async function currentRoom() {
+    const roomId = currentRoomId();
     await job(
       async (signal, diagnostic) => {
         leavePage();
-        offline('暂时无法打开本场直播', '正在加载…');
+        offline('正在读取本场直播…', '');
         showPage('offline');
         try {
-          const source = MEMBERS.find(m => m.room === room) || {room, name: '当前直播间'};
-          const next = await api.current(source, signal, {allowOffline: true});
+          const source = MEMBERS.find(m => m.room === roomId) || {room: roomId, name: '当前直播间'};
+          let next;
+          if (warmedRoom?.room === roomId && Date.now() - warmedRoom.time < 30_000) {
+            const pending = warmedRoom.promise;
+            warmedRoom = null;
+            try {
+              next = await raceAbort(pending, signal);
+            } catch (error) {
+              signal.throwIfAborted();
+              if (error?.name === 'AbortError') throw error;
+              next = await api.current(source, signal, {allowOffline: true});
+            }
+          } else {
+            next = await api.current(source, signal, {allowOffline: true});
+          }
           if (!next) {
             offline('当前没有直播', '可以看看历史回放。');
             return;
@@ -803,7 +938,7 @@ export function createApp({
         }
       },
       'load',
-      {action: 'room_load', record: {room}},
+      {action: 'room_load', record: {room: roomId}},
     );
   }
   async function currentVideo() {
@@ -853,6 +988,26 @@ export function createApp({
   }
   function checkCurrentVideo() {
     if (!allowed()) return;
+    const nextRoom = currentRoomId();
+    if (nextRoom !== observedRoom) {
+      observedRoom = nextRoom;
+      const owner = MEMBERS.find(m => m.room === nextRoom);
+      if (owner) store.member.value = owner;
+      if (nextRoom) {
+        void warmRoom(nextRoom);
+        if (isOpen()) {
+          if (controller) {
+            if (jobKind === 'load') {
+              pendingRoom = true;
+              controller.abort();
+            }
+          } else {
+            void currentRoom();
+          }
+          return;
+        }
+      }
+    }
     const route = parseSubmissionUrl(readPageUrl()),
       key = route?.key ?? null;
     if (key === store.observedRoute.peek()) {
@@ -874,10 +1029,18 @@ export function createApp({
     syncTheme();
     store.open.value = true;
     if (!allowed()) return;
+    clearPrewarmTimer();
+    if (!librariesWarmed) {
+      librariesWarmed = true;
+      const ordered = [member(), ...MEMBERS.filter(item => item.id !== member().id)];
+      void libraries.preloadAll(ordered);
+    }
     if (preview) void marks?.opened();
     if (playerKind === 'submission') player.resume();
     void versionControl.refresh();
     const route = parseSubmissionUrl(readPageUrl());
+    const roomId = currentRoomId();
+    observedRoom = roomId;
     store.observedRoute.value = route?.key ?? null;
     if (route && (!initialized || store.loadedRoute.value !== route.key)) {
       initialized = true;
@@ -886,7 +1049,7 @@ export function createApp({
     }
     if (!initialized) {
       initialized = true;
-      await (room ? currentRoom() : library());
+      await (roomId ? currentRoom() : library());
     } else if (store.page.value === 'library') {
       renderCards();
       const selected = member();
@@ -980,6 +1143,8 @@ export function createApp({
       marks?.dispose();
       composer?.dispose();
     }
+    clearPrewarmTimer();
+    prewarmController.abort();
     store.panelShortcut.value?.dispose();
     panelWindow.dispose();
     unbindPageProgress();
@@ -989,20 +1154,13 @@ export function createApp({
     controller?.abort();
     libraries.abortAll();
     leavePage();
+    playlists.clear();
     player?.destroy();
     danmakuPreview.destroy();
   });
-  // Only prepare the list once someone reaches for the panel: this runs on every
-  // Bilibili page, and account-bound requests there would add up across tabs.
-  let preloaded = Boolean(room || parseSubmissionUrl(readPageUrl()));
-  const preload = () => {
-    if (allowed() && !preloaded) {
-      preloaded = true;
-      void libraries.preload(member());
-    }
-  };
-  $('launcher').addEventListener('pointerenter', preload);
-  $('launcher').addEventListener('focusin', preload);
+  $('launcher').addEventListener('pointerenter', runPrewarm);
+  $('launcher').addEventListener('focusin', runPrewarm);
+  schedulePrewarm();
   if (preview) {
     const ui = {MarkPins, MarksPanel, MiniMarks, ComposeSheet, CoverButton, CoverPin};
     composer = createComposer({
@@ -1053,10 +1211,17 @@ export function createApp({
       notify: (text, options) => toast(store, text, options),
       report: (error, details) => diagnostics.begin('mark_sync', {pageUrl: readPageUrl(), ...details}).fail(error),
       onLogout() {
+        clearPrewarmTimer();
+        prewarmController.abort();
+        prewarmController = new AbortController();
+        librariesWarmed = false;
+        warmedRoom = null;
+        warmedClips = null;
         composer.logout();
         controller?.abort();
         libraries.abortAll();
         leavePage();
+        playlists.clear();
         initialized = false;
         store.settingsOpen.value = false;
         showPage('library');
@@ -1083,6 +1248,9 @@ export function createApp({
           seekTo(offset + selection.start);
         },
       },
+    });
+    effect(() => {
+      if (store.identity.value) schedulePrewarm();
     });
     store.extras.value = {
       ui,

@@ -43,6 +43,7 @@ export function createFloatingWindow({
   minimum,
   margin = 10,
   resizable = true,
+  axis = 'both',
   dragThreshold = 0,
   enabled = () => true,
 }) {
@@ -58,13 +59,24 @@ export function createFloatingWindow({
   };
 
   let rect = resizable ? constrainRect(get(key, defaults()), viewport(), minimum, margin) : null;
+  let currentTop = null;
   let positioned = false;
   let moved = false;
 
   const applyRect = () =>
     Object.assign(element.style, Object.fromEntries(Object.entries(rect).map(([name, value]) => [name, `${value}px`])));
   const applyPosition = pos => {
-    const clamped = constrainPosition(pos, measure(), viewport(), margin);
+    const clamped = constrainPosition({left: pos.left ?? 0, top: pos.top ?? 0}, measure(), viewport(), margin);
+    if (axis === 'y') {
+      currentTop = clamped.top;
+      Object.assign(element.style, {
+        top: `${clamped.top}px`,
+        right: '0px',
+        left: 'auto',
+        bottom: 'auto',
+      });
+      return {top: clamped.top};
+    }
     Object.assign(element.style, {
       left: `${clamped.left}px`,
       top: `${clamped.top}px`,
@@ -77,7 +89,7 @@ export function createFloatingWindow({
   if (resizable) applyRect();
   else {
     const saved = get(key, null);
-    if (saved) {
+    if (saved && typeof saved.top === 'number' && (axis === 'y' || typeof saved.left === 'number')) {
       positioned = true;
       applyPosition(saved);
     }
@@ -95,8 +107,10 @@ export function createFloatingWindow({
         return true;
       },
       move(dx, dy) {
-        if (!moved && Math.abs(dx) + Math.abs(dy) <= dragThreshold) return;
+        const distance = axis === 'y' ? Math.abs(dy) : Math.abs(dx) + Math.abs(dy);
+        if (!moved && distance <= dragThreshold) return;
         moved = true;
+        if (dragThreshold > 0 && element.dataset) element.dataset.dragging = 'true';
         if (resizable) {
           rect = resize
             ? resizeRect(initial, handle.dataset.edge, dx, dy, viewport(), minimum, margin)
@@ -108,8 +122,10 @@ export function createFloatingWindow({
         }
       },
       end() {
+        if (element.dataset) delete element.dataset.dragging;
         if (!moved && dragThreshold > 0) return;
         if (resizable) set(key, {...rect});
+        else if (axis === 'y') set(key, {top: currentTop ?? measure().top});
         else {
           const current = measure();
           set(key, {left: current.left, top: current.top});
@@ -128,9 +144,12 @@ export function createFloatingWindow({
       applyRect();
     } else {
       const box = measure();
-      if (positioned || box.left + box.width > innerWidth - margin || box.top + box.height > innerHeight - margin) {
+      const top = axis === 'y' && currentTop !== null ? currentTop : box.top;
+      const outX = axis !== 'y' && box.left + box.width > innerWidth - margin;
+      const outY = top < margin || top + box.height > innerHeight - margin;
+      if (positioned || outX || outY) {
         positioned = true;
-        applyPosition(box);
+        applyPosition({left: box.left, top});
       }
     }
   };

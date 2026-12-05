@@ -186,6 +186,7 @@ export function createPlayer({
   // where the media clock is; stepping and covers need the frame actually on screen.
   let shown = null,
     presented = false,
+    hasFrame = false,
     frameDuration = null,
     frameWatch = null;
   function watchFrames() {
@@ -326,6 +327,7 @@ export function createPlayer({
     index = part;
     shown = null;
     presented = false;
+    hasFrame = false;
     fragments = [];
     fragmentCursor = -1;
     clockOffsets.clear();
@@ -424,20 +426,28 @@ export function createPlayer({
         Math.max(0, streams[found].end_time - streams[found].start_time - 0.001),
       ),
     );
-    waiting('正在加载…');
     // Keep buffered playback untouched during a background update. Only replace
     // its old snapshot when the user seeks into newly available footage.
-    if (!hls || found !== index || (time + record.start >= attachedEnd && streams[found].end_time > attachedEnd))
+    if (!hls || found !== index || (time + record.start >= attachedEnd && streams[found].end_time > attachedEnd)) {
+      showStill(frameUrl(time));
       attach(found, local);
-    else {
+    } else {
+      waiting('正在加载…', hasFrame || video.readyState >= 2);
       target = local;
       video.currentTime = local;
     }
   }
   // Native fullscreen controls seek without the player.
   function keepInPlaylist() {
-    if (hls && fragments.length && video.currentTime < fragments[0].start)
-      video.currentTime = clearBoundary(video.currentTime);
+    if (!hls) return;
+    if (target === null) {
+      reloads.clear();
+      recoveries = 0;
+      renewed = false;
+    }
+    if (!fragments.length) return;
+    const safe = clearBoundary(video.currentTime);
+    if (Math.abs(safe - video.currentTime) > 1e-6) video.currentTime = safe;
   }
   function ready() {
     if (
@@ -447,6 +457,7 @@ export function createPlayer({
       !video.seeking
     ) {
       target = null;
+      hasFrame = true;
       loading.hidden = true;
       if (settle === null) hideStill();
       if (!notified) {
@@ -480,7 +491,9 @@ export function createPlayer({
     if (hls?.config) hls.config.maxBufferLength = length;
   };
   const bufferAhead = bufferFor(PLAYING_BUFFER),
-    bufferOne = bufferFor(PAUSED_BUFFER);
+    bufferOne = () => {
+      if (!video.getRootNode?.().fullscreenElement) bufferFor(PAUSED_BUFFER)();
+    };
   video.addEventListener('seeking', keepInPlaylist);
   video.addEventListener('seeked', ready);
   video.addEventListener('loadeddata', ready);
@@ -493,7 +506,7 @@ export function createPlayer({
     ready();
     onTime(offset() + video.currentTime);
   };
-  video.onwaiting = () => waiting('正在加载…', video.readyState >= 2);
+  video.onwaiting = () => waiting('正在加载…', hasFrame || video.readyState >= 2);
   video.onplaying = () => {
     loading.hidden = true;
   };
@@ -516,6 +529,7 @@ export function createPlayer({
     index = -1;
     target = null;
     notified = false;
+    hasFrame = false;
     scrubbing = false;
     scrubTime = null;
     clearTimeout(settle);
