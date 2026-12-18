@@ -312,7 +312,18 @@ async function encodeSelection(
 
 export async function trimPrecise(
   input,
-  {start = 0, end, signal, onProgress = () => {}, onProcessingStart = () => {}, fileHandle, compositor, metrics} = {},
+  {
+    start = 0,
+    end,
+    signal,
+    onProgress = () => {},
+    onProcessingStart = () => {},
+    onDiagnostic,
+    fileHandle,
+    compositor,
+    forceFullEncode = false,
+    metrics,
+  } = {},
 ) {
   signal?.throwIfAborted();
   end ??= await input.computeDuration();
@@ -322,19 +333,32 @@ export async function trimPrecise(
     signal,
     onProgress,
     onProcessingStart,
+    onDiagnostic,
     fileHandle,
     compositor,
+    forceFullEncode,
     metrics,
   });
 }
 
 export async function trimPreciseTracks(
   tracks,
-  {start = 0, end, signal, onProgress = () => {}, onProcessingStart = () => {}, fileHandle, compositor, metrics} = {},
+  {
+    start = 0,
+    end,
+    signal,
+    onProgress = () => {},
+    onProcessingStart = () => {},
+    onDiagnostic,
+    fileHandle,
+    compositor,
+    forceFullEncode = false,
+    metrics,
+  } = {},
 ) {
   signal?.throwIfAborted();
-  if (compositor) {
-    onProgress(0, {strategy: 'full', message: '正在重新编码并压制弹幕'});
+  if (compositor || forceFullEncode) {
+    if (compositor) onProgress(0, {strategy: 'full', message: '正在重新编码并压制弹幕'});
     return encodeSelection(tracks, {
       start,
       end,
@@ -351,6 +375,7 @@ export async function trimPreciseTracks(
   } catch (error) {
     if (signal?.aborted) throw signal.reason;
     if (!(error instanceof UnsupportedAvcError)) throw error;
+    onDiagnostic?.({spliceFallbackReason: error.message});
     onProgress(0, {strategy: 'full', message: '当前素材无法安全拼接，已改为按原码率整段编码'});
     return encodeSelection(tracks, {start, end, signal, onProgress, onProcessingStart, fileHandle, metrics});
   }

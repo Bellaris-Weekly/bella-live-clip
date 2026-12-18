@@ -9,27 +9,46 @@ export const RECORDING_DOWNLOAD_CONCURRENCY = 8;
 // fragments are neither re-downloaded nor double-counted in request metrics.
 export function createSegmentProbe(
   api,
-  {signal, missingRetries = 0, metrics, pinnedKey, maxEntries = 3, onRead = () => {}, onRetry = () => {}} = {},
+  {
+    signal,
+    missingRetries = 0,
+    metrics,
+    pinnedKey,
+    maxEntries = 8,
+    onRead = () => {},
+    onRetry = () => {},
+    onProgress,
+  } = {},
 ) {
   const mediaApi = {request: measureMediaRequest(api, metrics)};
   const cache = createLruCache({maxEntries, canEvict: key => key !== pinnedKey});
+  const pending = new Map();
   return {
     cache,
     async read(segment) {
       const key = segmentKey(segment);
       if (cache.has(key)) return cache.get(key);
-      const response = await requestWithRetry(
-        mediaApi,
-        segment.url,
-        {type: 'arraybuffer', range: segment.range, signal},
-        {missingRetries, onRetry},
-      );
-      signal?.throwIfAborted();
-      const data = new Uint8Array(response.data);
-      metrics?.add('downloadedBytes', data.byteLength);
-      onRead(data.byteLength, key);
-      cache.set(key, data);
-      return data;
+      if (pending.has(key)) return pending.get(key);
+      const task = (async () => {
+        const response = await requestWithRetry(
+          mediaApi,
+          segment.url,
+          {type: 'arraybuffer', range: segment.range, signal, ...(onProgress ? {onProgress} : {})},
+          {missingRetries, onRetry},
+        );
+        signal?.throwIfAborted();
+        const data = new Uint8Array(response.data);
+        metrics?.add('downloadedBytes', data.byteLength);
+        onRead(data.byteLength, key);
+        cache.set(key, data);
+        return data;
+      })();
+      pending.set(key, task);
+      try {
+        return await task;
+      } finally {
+        pending.delete(key);
+      }
     },
   };
 }

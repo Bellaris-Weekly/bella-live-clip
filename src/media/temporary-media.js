@@ -34,7 +34,7 @@ export async function ensureTemporarySpace(storage, bytes) {
   const available = estimate.quota - (estimate.usage ?? 0);
   if (available < bytes * SPACE_MARGIN) {
     throw new Error(
-      `浏览器临时空间不足：需要约 ${formatBytes(bytes)}，可用 ${formatBytes(available)}。请缩短选区或清理磁盘。`,
+      `浏览器临时空间不足：需要约 ${formatBytes(bytes)}，当前站点可用配额 ${formatBytes(available)}。请缩短选区，或先清理浏览器缓存与磁盘空间后重试。`,
     );
   }
 }
@@ -53,7 +53,11 @@ export async function createTemporaryMedia({storage = globalThis.navigator?.stor
   return {
     handle,
     async remove() {
-      await storageStep('removeEntry', 'temporary', () => root.removeEntry(name));
+      try {
+        await storageStep('removeEntry', 'temporary', () => root.removeEntry(name));
+      } catch (error) {
+        if (error?.name !== 'NotFoundError') throw error;
+      }
     },
   };
 }

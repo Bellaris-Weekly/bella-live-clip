@@ -1090,6 +1090,10 @@ export function createApp({
     storage,
     mediaRequest,
     mediaApi,
+    refreshSubmission:
+      typeof submissions.refreshMedia === 'function'
+        ? (record, signal) => submissions.refreshMedia(record, {signal})
+        : null,
     timeline,
     clearDownloads,
     view: {
@@ -1102,6 +1106,9 @@ export function createApp({
       busy: () => store.busy.value,
       ready: isReady,
       record: currentRecord,
+      updateRecord(next) {
+        if (currentRecord()?.key === next?.key) setRecord(next);
+      },
       isSubmission,
       player: () => player,
       plan: () => recordingPlan,

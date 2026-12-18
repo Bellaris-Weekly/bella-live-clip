@@ -212,3 +212,48 @@ test('gmFetch settles once on timeout or caller abort and parseBiliJson preserve
     {wbi_img: {img_url: 'a', sub_url: 'b'}},
   );
 });
+
+test('gmFetch idleTimeout renews while bytes arrive and aborts when progress stalls', async t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
+  let captured,
+    aborted = 0;
+  const deltas = [];
+  const steady = gmFetch(
+    options => {
+      captured = options;
+      return {abort() {}};
+    },
+    {
+      url: 'https://x.bilivideo.com/part',
+      timeout: 5000,
+      idleTimeout: 1000,
+      onProgress: delta => deltas.push(delta),
+    },
+  );
+  t.mock.timers.tick(800);
+  captured.onprogress?.({loaded: 100});
+  t.mock.timers.tick(800);
+  captured.onprogress?.({loaded: 250});
+  t.mock.timers.tick(800);
+  captured.onload?.({status: 200, responseText: 'ok'});
+  assert.equal((await steady).responseText, 'ok');
+  assert.deepEqual(deltas, [100, 150]);
+
+  const timeoutErr = new Error('stalled');
+  const stalled = gmFetch(
+    options => {
+      captured = options;
+      return {
+        abort() {
+          aborted++;
+        },
+      };
+    },
+    {url: 'https://x.bilivideo.com/part', timeout: 5000, idleTimeout: 1000, onTimeout: () => timeoutErr},
+  );
+  t.mock.timers.tick(600);
+  captured.onprogress?.({loaded: 50});
+  t.mock.timers.tick(1000);
+  await assert.rejects(stalled, error => error === timeoutErr);
+  assert.equal(aborted, 1);
+});

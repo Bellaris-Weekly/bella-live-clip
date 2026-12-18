@@ -1,13 +1,12 @@
 import {Input, BlobSource, MP4, MPEG_TS, EncodedPacketSink} from 'mediabunny';
 import {segmentKey, selectPlaylistRange} from './playlist.js';
-import {trimPrecise} from './smart-trim.js';
 import {recordingTime} from './recording-timeline.js';
-import {saveRecording} from './recording.js';
 import {createSegmentProbe} from './recording-download.js';
+import {exportStreamingTrim} from './streaming-trim.js';
 import {createTemporaryMedia, mediaStorageError} from './temporary-media.js';
 import {LIVE_MISSING_RETRIES} from '../services/retry-request.js';
 import {createExportMetrics} from './export-metrics.js';
-import {annotate, cleanUp, storageStep} from '../shared/errors.js';
+import {annotate, cleanUp} from '../shared/errors.js';
 import {createProgressGate} from '../shared/progress-gate.js';
 
 const SELECTION_DOWNLOAD_CONCURRENCY = 8;
@@ -26,15 +25,13 @@ export async function readExportDimensions(file) {
 
 // Boundary probes use native packet times, never the HLS clock heuristic. A
 // GOP may span any number of files; extend until a real random-access point is
-// found, not a fixed "one extra segment" rule. Only boundary files are cached.
+// found, not a fixed "one extra segment" rule. Head and tail probes overlap.
 async function extendPlan(group, plan, read, signal, streaming = false) {
   const first = group.segments.indexOf(plan.segments[0]);
   const last = group.segments.indexOf(plan.segments.at(-1));
-  let from = first,
-    to = last;
   async function keys(index) {
-    const segment = group.segments[index],
-      parts = group.map ? [await read(group.map), await read(segment)] : [await read(segment)];
+    const segment = group.segments[index];
+    const parts = group.map ? await Promise.all([read(group.map), read(segment)]) : [await read(segment)];
     const input = new Input({source: new BlobSource(new Blob(parts)), formats: [MP4, MPEG_TS]});
     try {
       const track = await input.getPrimaryVideoTrack();
@@ -51,20 +48,27 @@ async function extendPlan(group, plan, read, signal, streaming = false) {
       input.dispose();
     }
   }
-  while (from > 0) {
-    const times = await keys(from);
-    if (times.some(time => time <= (from === first ? plan.start : Infinity))) break;
-    from--;
+  async function findFrom() {
+    let from = first;
+    while (from > 0) {
+      const times = await keys(from);
+      if (times.some(time => time <= (from === first ? plan.start : Infinity))) break;
+      from--;
+    }
+    return from;
   }
-  // A streaming export discovers its tail as packets arrive. Only the head's
-  // decode dependency is a prerequisite for starting the pipeline.
-  if (streaming) return {segments: group.segments.slice(from), map: group.map};
+  if (streaming) return {segments: group.segments.slice(await findFrom()), map: group.map};
   const lastStart = plan.segments.slice(0, -1).reduce((sum, segment) => sum + segment.duration, 0);
-  while (to < group.segments.length - 1) {
-    const times = await keys(to);
-    if (times.some(time => time >= (to === last ? plan.end - lastStart : -Infinity))) break;
-    to++;
+  async function findTo() {
+    let to = last;
+    while (to < group.segments.length - 1) {
+      const times = await keys(to);
+      if (times.some(time => time >= (to === last ? plan.end - lastStart : -Infinity))) break;
+      to++;
+    }
+    return to;
   }
+  const [from, to] = await Promise.all([findFrom(), findTo()]);
   return {segments: group.segments.slice(from, to + 1), map: group.map};
 }
 
@@ -89,9 +93,8 @@ function selectionTime(plan, entries, point, endBoundary) {
   return entries.get(segmentKey(plan.segments.at(-1)))?.end ?? 0;
 }
 
-// All modes reuse the recording packet timeline. Plain cuts use a
-// seekable temporary MP4; danmaku feeds a bounded intermediate stream straight
-// into the decoder, compositor and final MP4 writer.
+// All modes reuse the recording packet timeline and stream directly into the
+// final MP4 without staging full clips in OPFS temporary storage.
 export async function exportSelection(
   api,
   record,
@@ -102,6 +105,7 @@ export async function exportSelection(
     danmaku,
     onProgress = () => {},
     onSaved = () => {},
+    onDiagnostic,
     createFile,
     createTemporary = createTemporaryMedia,
     metrics = createExportMetrics(),
@@ -182,9 +186,7 @@ export async function exportSelection(
     exportSignal?.addEventListener('abort', abortPlan, {once: true});
     if (exportSignal?.aborted) abortPlan();
     const signal = planController.signal;
-    let temporary,
-      input,
-      destination,
+    let destination,
       preparedComments,
       preparedEmoteCatalog,
       preparedBlacklist,
@@ -240,7 +242,6 @@ export async function exportSelection(
         // A failed archive must also stop the concurrent media download.
         void preparedComments.catch(error => planController.abort(error));
       }
-      if (!danmaku) temporary = await createTemporary({signal});
       signal?.throwIfAborted();
       let origin;
       if (danmaku) {
@@ -325,57 +326,36 @@ export async function exportSelection(
         onSaved(output);
         continue;
       }
-      const finishMedia = metrics?.start('mediaPrepare');
-      try {
-        await saveRecording(api, [expanded], temporary.handle, {
-          signal,
-          concurrency: SELECTION_DOWNLOAD_CONCURRENCY,
-          storageTarget: 'temporary',
-          missingRetries,
-          metrics,
-          prefetched: probe.cache,
-          onRead: recordSegmentRead,
-          onSegment(entry) {
-            entries.set(segmentKey(entry.segment), entry);
-          },
-          onProgress(state) {
-            reconnecting = state.reconnecting;
-            attempt = state.attempt;
-            processing = Math.max(processing, (completedDuration + weight * 0.65 * state.progress) / totalDuration);
-            progress = Math.max(progress, Math.min(0.99, processing));
-            report();
-          },
-        });
-      } finally {
-        finishMedia?.();
-      }
-      probe.cache.clear();
-      signal?.throwIfAborted();
-      const file = await storageStep('getFile', 'temporary', () => temporary.handle.getFile());
-      input = new Input({source: new BlobSource(file), formats: [MP4]});
-      const duration = await input.computeDuration();
-      const start = Math.max(0, selectionTime(plan, entries, plan.start, false));
-      const end = Math.min(duration, selectionTime(plan, entries, plan.end, true));
-      if (end <= start) throw new Error('选区内没有可导出的音视频，请调整起止位置。');
-      destination = await createFile({
-        start: plan.offset + plan.start,
-        end: plan.offset + plan.end,
-        index,
-        count: plans.length,
-      });
-      signal?.throwIfAborted();
-      message = '正在裁剪';
-      const result = await trimPrecise(input, {
-        start,
-        end,
+      const result = await exportStreamingTrim(api, expanded, plan, {
         signal,
+        concurrency: SELECTION_DOWNLOAD_CONCURRENCY,
+        missingRetries,
         metrics,
-        fileHandle: destination.handle,
+        prefetched: probe.cache,
+        onDiagnostic,
+        createFile: async () => {
+          destination ??= await createFile({
+            start: plan.offset + plan.start,
+            end: plan.offset + plan.end,
+            index,
+            count: plans.length,
+          });
+          return destination;
+        },
+        onRead: recordSegmentRead,
+        onSegment: entry => entries.set(segmentKey(entry.segment), entry),
+        selectionStart: () => Math.max(0, selectionTime(plan, entries, plan.start, false)),
+        selectionEnd: () => selectionTime(plan, entries, plan.end, true),
+        onDownload(state) {
+          reconnecting = state.reconnecting;
+          attempt = state.attempt;
+          report(processing ? 'processing' : 'preparing');
+        },
         onProgress(value, detail) {
           if (detail?.message) message = detail.message;
           videoFrames = detail?.videoFrames ?? videoFrames;
           processedSeconds = detail?.processedSeconds ?? processedSeconds;
-          processing = Math.max(processing, (completedDuration + weight * (0.65 + 0.35 * value)) / totalDuration);
+          processing = Math.max(processing, (completedDuration + weight * value) / totalDuration);
           progress = Math.max(progress, Math.min(0.99, processing));
           report('processing');
         },
@@ -392,15 +372,12 @@ export async function exportSelection(
       exportSignal?.removeEventListener('abort', abortPlan);
       planController.abort();
       probe.cache.clear();
-      // A leftover temporary file is removed by a later export after a day.
       await cleanUp(
         failure,
         () => preparedComments?.catch(() => {}),
         () => preparedEmoteCatalog?.promise.catch(() => {}),
         () => preparedBlacklist?.catch(() => {}),
-        () => input?.dispose(),
         () => (destination && !saved ? destination.remove() : undefined),
-        () => temporary?.remove(),
       );
     }
   }

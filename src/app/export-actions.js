@@ -22,12 +22,13 @@ export async function exportRecordingClip({
   createFile,
   onSaved,
   onProgress,
+  onDiagnostic,
   signal,
   metrics,
 }) {
-  // Local save writes the final clip to a user-picked file; studio upload keeps
-  // both the intermediate and final clip in OPFS when not burning danmaku.
-  const multiplier = temporaryOutput ? (danmaku ? 1 : 2) : danmaku ? 0 : 1;
+  // Local save streams straight into the user-picked file in both modes.
+  // Studio upload keeps only the final clip in OPFS until upload finishes.
+  const multiplier = temporaryOutput ? 1 : 0;
   if (multiplier) {
     await ensureTemporarySpace(
       storage,
@@ -46,6 +47,7 @@ export async function exportRecordingClip({
     signal,
     danmaku,
     metrics,
+    onDiagnostic,
     createTemporary: options => createTemporaryMedia({...options, storage}),
     // One picked file. A selection across a stream break would need several.
     maxFiles: 1,
@@ -102,6 +104,7 @@ export function createExportActions({
   storage,
   mediaRequest,
   mediaApi,
+  refreshSubmission,
   timeline,
   clearDownloads,
   view,
@@ -119,12 +122,19 @@ export function createExportActions({
     }
   }
 
-  async function exportVideo(record, selection, destination, {signal, onProgress, metrics}) {
+  async function exportVideo(record, selection, destination, {signal, onProgress, metrics, diagnostic}) {
     const {exportSubmission} = await import('../media/submission-export.js');
     const output = await exportSubmission(mediaRequest, record, selection, {
       signal,
       onProgress: limitProgress(onProgress),
       metrics,
+      ...(refreshSubmission
+        ? {
+            refreshMedia: refreshSignal => refreshSubmission(record, refreshSignal),
+            onMediaRefreshed: updated => session.updateRecord?.(updated),
+          }
+        : {}),
+      onDiagnostic: values => diagnostic?.note?.(values),
       fileHandle: {
         async createWritable(...args) {
           const handle = await destination;
@@ -137,7 +147,7 @@ export function createExportActions({
     return output;
   }
 
-  async function exportClip(record, selection, destination, {signal, onProgress, danmaku, metrics}) {
+  async function exportClip(record, selection, destination, {signal, onProgress, danmaku, metrics, diagnostic}) {
     return exportRecordingClip({
       mediaApi,
       storage,
@@ -150,6 +160,7 @@ export function createExportActions({
       signal,
       metrics,
       onProgress,
+      onDiagnostic: values => diagnostic?.note?.(values),
       onSaved: showSaved,
       createFile: async () => {
         const handle = await destination;
@@ -169,7 +180,7 @@ export function createExportActions({
     await job(
       async (signal, diagnostic) => {
         diagnostic.stage('select_destination');
-        if (!saveFilePicker || (!submission && !storage?.getDirectory)) throw new Error(NO_FILE_SAVING);
+        if (!saveFilePicker) throw new Error(NO_FILE_SAVING);
         const metrics = createExportMetrics({observeLongTasks: true});
         diagnostic.observe?.(metrics);
         return withExportPicker(
@@ -198,6 +209,7 @@ export function createExportActions({
               onProgress,
               danmaku,
               metrics,
+              diagnostic,
             });
             const files = Array.isArray(result) ? result : [result];
             metrics.close();

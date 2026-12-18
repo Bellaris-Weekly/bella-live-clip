@@ -1,9 +1,10 @@
-import {normalizeSubmission, parseSubmissionUrl, submissionPart} from '../domain/submission.js';
+import {normalizePlayMedia, normalizeSubmission, parseSubmissionUrl, submissionPart} from '../domain/submission.js';
 import {annotate} from '../shared/errors.js';
 import {parseBiliJson} from './gm-request.js';
 import {requestWithRetry} from './retry-request.js';
 
 const API = 'https://api.bilibili.com';
+const WBI_CACHE_TTL = 30 * 60 * 1000;
 const VIDEO_MESSAGES = {
   '-101': '请先登录 B 站后重新加载视频。',
   '-404': '这个视频不存在或已被删除。',
@@ -68,7 +69,8 @@ export function signWbi(params, images, now = Date.now()) {
   return query;
 }
 
-export function createSubmissionService(request) {
+export function createSubmissionService(request, {now = Date.now} = {}) {
+  let cachedWbi = null;
   async function get(path, params, options, allowGuestKeys = false) {
     try {
       const {data: text} = await requestWithRetry({request}, `${API}${path}?${params}`, options, {
@@ -87,6 +89,17 @@ export function createSubmissionService(request) {
       throw annotate(error, {endpoint: path, auth: true});
     }
   }
+  async function loadWbi(options, force = false) {
+    if (!force && cachedWbi && now() - cachedWbi.at < WBI_CACHE_TTL) return cachedWbi.images;
+    const nav = await get('/x/web-interface/nav', new URLSearchParams(), options, true);
+    cachedWbi = {images: nav.wbi_img, at: now()};
+    return nav.wbi_img;
+  }
+  async function fetchPlay(bvid, cid, options, forceWbi = false) {
+    const images = await loadWbi(options, forceWbi);
+    const params = signWbi({bvid, cid, qn: 127, fnval: 4048, fnver: 0, fourk: 1}, images, now());
+    return get('/x/player/wbi/playurl', params, options);
+  }
   return {
     async load(url, {signal, onRetry} = {}) {
       const route = parseSubmissionUrl(url);
@@ -96,13 +109,23 @@ export function createSubmissionService(request) {
       const options = {auth: true, signal, referer, onRetry};
       const metadata = await get('/x/web-interface/view', new URLSearchParams(identity), options);
       const page = submissionPart(metadata, route);
-      const nav = await get('/x/web-interface/nav', new URLSearchParams(), options, true);
-      const params = signWbi(
-        {bvid: metadata.bvid, cid: page.cid, qn: 127, fnval: 4048, fnver: 0, fourk: 1},
-        nav.wbi_img,
-      );
-      const play = await get('/x/player/wbi/playurl', params, options);
+      const play = await fetchPlay(metadata.bvid, page.cid, options, true);
       return normalizeSubmission(metadata, route, play);
+    },
+    async refreshMedia(record, {signal, onRetry} = {}) {
+      if (!record?.bvid || !record?.cid) throw new Error('缺少视频标识，请重新加载视频。');
+      const referer = record.referer || `https://www.bilibili.com/video/${record.bvid}/?p=${record.part ?? 1}`;
+      const options = {auth: true, signal, referer, onRetry};
+      let play;
+      try {
+        play = await fetchPlay(record.bvid, record.cid, options, false);
+      } catch (error) {
+        signal?.throwIfAborted();
+        if (!cachedWbi || error?.code in VIDEO_MESSAGES || error?.status === 412) throw error;
+        cachedWbi = null;
+        play = await fetchPlay(record.bvid, record.cid, options, true);
+      }
+      return normalizePlayMedia(play, record.duration);
     },
   };
 }

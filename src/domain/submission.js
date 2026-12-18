@@ -62,8 +62,35 @@ function descriptor(stream) {
   };
 }
 
-export function normalizeSubmission(metadata, route, play) {
-  const page = submissionPart(metadata, route);
+const EXPIRY_MARGIN_MS = 5 * 60 * 1000;
+
+export function urlDeadline(value) {
+  try {
+    const deadline = Number(new URL(value).searchParams.get('deadline'));
+    return Number.isSafeInteger(deadline) && deadline > 0 ? deadline * 1000 : null;
+  } catch {
+    return null;
+  }
+}
+
+export function mediaDeadline(media) {
+  let earliest = null;
+  for (const track of [media?.video, media?.audio]) {
+    if (!track) continue;
+    for (const url of [track.url, ...(track.backupUrls ?? [])]) {
+      const deadline = urlDeadline(url);
+      if (deadline !== null && (earliest === null || deadline < earliest)) earliest = deadline;
+    }
+  }
+  return earliest;
+}
+
+export function isMediaExpiring(media, {now = Date.now(), marginMs = EXPIRY_MARGIN_MS} = {}) {
+  const deadline = mediaDeadline(media);
+  return deadline !== null && deadline - now <= marginMs;
+}
+
+export function normalizePlayMedia(play, fallbackDuration = 0) {
   if (play.is_preview) throw new Error('当前账号只能试看这个视频，无法导出完整选段。');
   let media, previewMedia, quality;
   if (play.dash) {
@@ -93,7 +120,7 @@ export function normalizeSubmission(metadata, route, play) {
     previewMedia = media;
     quality = play.quality;
   }
-  const duration = Number(play.timelength) / 1000 || Number(page.duration);
+  const duration = Number(play.timelength) / 1000 || Number(fallbackDuration);
   if (!(duration > 0 && Number.isFinite(duration))) throw new Error('视频时长不可用，请重新加载。');
   const label = id => {
     const info = play.support_formats?.find(item => Number(item.quality) === Number(id));
@@ -102,6 +129,12 @@ export function normalizeSubmission(metadata, route, play) {
       info?.new_description || info?.display_desc || (index >= 0 && play.accept_description?.[index]) || `清晰度 ${id}`
     );
   };
+  return {media, previewMedia, duration, qualityLabel: label(quality)};
+}
+
+export function normalizeSubmission(metadata, route, play) {
+  const page = submissionPart(metadata, route);
+  const {media, previewMedia, duration, qualityLabel} = normalizePlayMedia(play, page.duration);
   return {
     kind: 'submission',
     key: `${metadata.bvid}:${page.cid}`,
@@ -113,7 +146,7 @@ export function normalizeSubmission(metadata, route, play) {
     uploader: metadata.owner?.name ?? '',
     duration,
     referer: `https://www.bilibili.com/video/${metadata.bvid}/?p=${page.page}`,
-    qualityLabel: label(quality),
+    qualityLabel,
     media,
     previewMedia,
   };

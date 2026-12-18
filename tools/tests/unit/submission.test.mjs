@@ -1,7 +1,13 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {parseSubmissionUrl, normalizeSubmission} from '../../../src/domain/submission.js';
+import {
+  isMediaExpiring,
+  mediaDeadline,
+  normalizeSubmission,
+  parseSubmissionUrl,
+  urlDeadline,
+} from '../../../src/domain/submission.js';
 import {createSubmissionService, md5, signWbi} from '../../../src/services/submission.js';
 import {createRequest} from '../../../src/services/bilibili.js';
 
@@ -283,4 +289,43 @@ test('single representation and silent videos retain explicit preview sources', 
     {format: 'mp4', quality: 64, timelength: 60000, durl: [{url: 'https://test.bilivideo.com/movie.mp4'}]},
   );
   assert.equal(combined.previewMedia, combined.media);
+});
+
+test('deadline helpers detect expiring signed media URLs and refreshMedia reuses cached WBI keys', async () => {
+  assert.equal(urlDeadline('https://test.bilivideo.com/80?deadline=1700000000&sign=1'), 1700000000000);
+  assert.equal(urlDeadline('https://test.bilivideo.com/80'), null);
+  const media = {
+    video: {url: 'https://test.bilivideo.com/v?deadline=2000', backupUrls: ['https://b.bilivideo.com/v?deadline=1900']},
+    audio: {url: 'https://test.bilivideo.com/a?deadline=2100', backupUrls: []},
+  };
+  assert.equal(mediaDeadline(media), 1900 * 1000);
+  assert.equal(isMediaExpiring(media, {now: 1500 * 1000, marginMs: 300 * 1000}), false);
+  assert.equal(isMediaExpiring(media, {now: 1650 * 1000, marginMs: 300 * 1000}), true);
+
+  let clock = 10_000;
+  const paths = [];
+  const service = createSubmissionService(
+    async url => {
+      const u = new URL(url);
+      paths.push(u.pathname);
+      const data = u.pathname.endsWith('/view')
+        ? metadata(ids[0])
+        : u.pathname.endsWith('/nav')
+          ? {wbi_img: images}
+          : play();
+      return {data: JSON.stringify({code: 0, data})};
+    },
+    {now: () => clock},
+  );
+  const record = await service.load(`https://www.bilibili.com/video/${ids[0]}?p=2`);
+  assert.deepEqual(paths, ['/x/web-interface/view', '/x/web-interface/nav', '/x/player/wbi/playurl']);
+  paths.length = 0;
+  clock += 60_000;
+  const refreshed = await service.refreshMedia(record);
+  assert.equal(refreshed.media.video.url, 'https://test.bilivideo.com/80');
+  assert.deepEqual(paths, ['/x/player/wbi/playurl'], 'fresh WBI key should skip redundant /nav lookup');
+  paths.length = 0;
+  clock += 31 * 60 * 1000;
+  await service.refreshMedia(record);
+  assert.deepEqual(paths, ['/x/web-interface/nav', '/x/player/wbi/playurl'], 'expired WBI cache refreshes /nav');
 });

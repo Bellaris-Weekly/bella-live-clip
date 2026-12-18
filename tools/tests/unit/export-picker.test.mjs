@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {withExportPicker} from '../../../src/app/export-actions.js';
+import {exportRecordingClip, withExportPicker} from '../../../src/app/export-actions.js';
 import {createExportMetrics} from '../../../src/media/export-metrics.js';
 
 test('picker opens synchronously; preparation overlaps but destination writes await its result', async () => {
@@ -90,4 +90,44 @@ test('export cancellation releases a waiter even while the native picker remains
   await assert.rejects(run, {name: 'AbortError'});
   assert.ok(cleaned);
   resolved({name: 'late.mp4'});
+});
+
+test('studio upload temporaryOutput checks only 1x OPFS space for plain clips and stops before loading', async () => {
+  let loaded = false;
+  const estimate = {groups: [{start: 100, rate: 100, segments: [{duration: 10}]}]};
+  const plan = {
+    async loadPart() {
+      loaded = true;
+      return [];
+    },
+  };
+  await assert.rejects(
+    exportRecordingClip({
+      mediaApi: {},
+      storage: {estimate: async () => ({quota: 1050, usage: 0})},
+      plan,
+      segmentIndex: 0,
+      record: {start: 100},
+      selection: {start: 0, end: 10},
+      estimate,
+      temporaryOutput: true,
+    }),
+    /临时空间不足/,
+  );
+  assert.equal(loaded, false);
+  // 1x clip (1000 bytes * 1.1 margin = 1100) fits under 1200 quota (previously required 2x = 2200).
+  await assert.rejects(
+    exportRecordingClip({
+      mediaApi: {},
+      storage: {estimate: async () => ({quota: 1200, usage: 0})},
+      plan,
+      segmentIndex: 0,
+      record: {start: 100},
+      selection: {start: 0, end: 10},
+      estimate,
+      temporaryOutput: true,
+    }),
+    /选区中没有可用录像/,
+  );
+  assert.equal(loaded, true);
 });

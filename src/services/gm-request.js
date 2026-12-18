@@ -15,9 +15,11 @@ export function gmFetch(
     anonymous = true,
     responseType,
     timeout = 45000,
+    idleTimeout,
     gmTimeout,
     unrefTimeout = false,
     signal,
+    onProgress,
     onError = () => new Error('网络请求失败'),
     onTimeout = onError,
     onAbort = onError,
@@ -29,11 +31,14 @@ export function gmFetch(
       return;
     }
     let handle,
+      idleTimer,
+      lastLoaded = 0,
       settled = false;
     const finish = (callback, value) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearTimeout(idleTimer);
       signal?.removeEventListener('abort', abort);
       callback(value);
     };
@@ -48,12 +53,20 @@ export function gmFetch(
       finish(reject, signal.reason);
       abortHandle();
     };
-    // Tampermonkey's anonymous fetch transport can ignore its native timeout option.
-    const timer = setTimeout(() => {
+    const expire = () => {
       finish(reject, onTimeout());
       abortHandle();
-    }, timeout);
+    };
+    const armIdle = () => {
+      if (!idleTimeout) return;
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(expire, idleTimeout);
+      if (unrefTimeout) idleTimer.unref?.();
+    };
+    // Tampermonkey's anonymous fetch transport can ignore its native timeout option.
+    const timer = setTimeout(expire, timeout);
     if (unrefTimeout) timer.unref?.();
+    armIdle();
     signal?.addEventListener('abort', abort, {once: true});
     try {
       handle = gmRequest({
@@ -64,6 +77,20 @@ export function gmFetch(
         anonymous,
         ...(responseType !== undefined ? {responseType} : {}),
         ...(gmTimeout !== undefined ? {timeout: gmTimeout} : {}),
+        ...(idleTimeout || onProgress
+          ? {
+              onprogress: event => {
+                if (settled) return;
+                const loaded = Number(event?.loaded);
+                if (Number.isFinite(loaded) && loaded > lastLoaded) {
+                  const delta = loaded - lastLoaded;
+                  lastLoaded = loaded;
+                  armIdle();
+                  onProgress?.(delta);
+                }
+              },
+            }
+          : {}),
         onload: response => finish(resolve, response),
         onerror: () => finish(reject, onError()),
         ontimeout: () => finish(reject, onTimeout()),

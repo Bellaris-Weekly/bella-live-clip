@@ -554,24 +554,21 @@ for (const duration of [1.8, 2.2])
     assert.ok(!api.starts.includes('part1'));
   });
 
-for (const failure of ['temporary-quota', 'destination-write', 'destination-close', 'cancel'])
-  test(`选区 ${failure} 会清理临时文件和未完成的成品`, async () => {
+for (const failure of ['destination-quota', 'destination-write', 'destination-close', 'cancel'])
+  test(`选区 ${failure} 不使用临时文件并会清理未完成的成品`, async () => {
     const {exportSelection: saveSelection} = await import('../../../src/media/export.js');
     const {memoryFile} = await import('../support/memory-file.mjs');
     const api = await sampleApi('plain', true),
       controller = new AbortController();
-    const error = failure === 'temporary-quota' ? new DOMException('quota', 'QuotaExceededError') : new Error(failure);
-    const temporary = memoryFile(),
-      target = memoryFile();
-    let tempRemoved = 0,
+    const error =
+      failure === 'destination-quota' ? new DOMException('quota', 'QuotaExceededError') : new Error(failure);
+    const target = memoryFile();
+    let tempCreated = 0,
       destRemoved = 0,
       saved = 0;
-    if (failure === 'temporary-quota')
-      temporary.createWritable = async () => {
-        throw error;
-      };
     const createWritable = target.createWritable;
     target.createWritable = async () => {
+      if (failure === 'destination-quota') throw error;
       const writer = await createWritable();
       if (failure === 'destination-write')
         writer.write = async () => {
@@ -591,12 +588,10 @@ for (const failure of ['temporary-quota', 'destination-write', 'destination-clos
         {start: 0, end: 12},
         {
           signal: controller.signal,
-          createTemporary: async () => ({
-            handle: temporary,
-            async remove() {
-              tempRemoved++;
-            },
-          }),
+          createTemporary: async () => {
+            tempCreated++;
+            throw new Error('plain export must not allocate OPFS temporary media');
+          },
           createFile: async () => ({
             handle: target,
             name: 'target.mp4',
@@ -613,19 +608,19 @@ for (const failure of ['temporary-quota', 'destination-write', 'destination-clos
         },
       ),
       thrown =>
-        failure === 'temporary-quota'
+        failure === 'destination-quota'
           ? /存储空间不足/.test(thrown.message) && thrown.cause === error
           : thrown === error,
     );
-    assert.equal(tempRemoved, 1);
+    assert.equal(tempCreated, 0);
     assert.equal(saved, 0);
     assert.equal(target.stats.closed, 0);
-    assert.equal(destRemoved, failure === 'temporary-quota' ? 0 : 1);
+    assert.equal(destRemoved, 1);
     // Every destination writer that was opened must be aborted, never left half-written.
     assert.equal(target.stats.aborted, target.stats.opened);
   });
 
-test('跨断流后段失败时，已成功保存的前段仍保留并已通知界面', async () => {
+test('跨断流后段失败时，已成功保存的前段仍保留并已通知界面，且全程不占用临时文件', async () => {
   const {exportSelection: saveSelection} = await import('../../../src/media/export.js');
   const {memoryFile} = await import('../support/memory-file.mjs');
   const api = await sampleApi('plain', true),
@@ -633,7 +628,7 @@ test('跨断流后段失败时，已成功保存的前段仍保留并已通知�
   const files = [],
     removed = [],
     saved = [];
-  let cleanups = 0;
+  let tempCreated = 0;
   const error = new Error('second file denied');
   await assert.rejects(
     saveSelection(
@@ -642,12 +637,10 @@ test('跨断流后段失败时，已成功保存的前段仍保留并已通知�
       [group, {...group, start: 115, streamEnd: 127}],
       {start: 0, end: 27},
       {
-        createTemporary: async () => ({
-          handle: memoryFile(),
-          async remove() {
-            cleanups++;
-          },
-        }),
+        createTemporary: async () => {
+          tempCreated++;
+          throw new Error('plain export must not allocate OPFS temporary media');
+        },
         createFile: async ({index}) => {
           if (index) throw error;
           const handle = memoryFile();
@@ -667,7 +660,7 @@ test('跨断流后段失败时，已成功保存的前段仍保留并已通知�
     ),
     value => value === error,
   );
-  assert.equal(cleanups, 2);
+  assert.equal(tempCreated, 0);
   assert.equal(saved.length, 1);
   assert.ok(saved[0].bytes > 0);
   assert.equal(files[0].stats.closed, 1);
@@ -740,7 +733,7 @@ test('只有一个保存位置时，跨断流的选区在下载前就被拒绝�
   assert.equal(outputs.length, 1);
 });
 
-test('临时文件写入失败时报告浏览器原始错误和失败的操作，而不是清理时的二次错误', async () => {
+test('目标文件写入失败时报告浏览器原始错误和失败的操作，而不是清理时的二次错误', async () => {
   const api = await sampleApi('plain', true);
   const lost = new DOMException('A requested file or directory could not be found', 'NotFoundError');
   let aborted = 0;
@@ -763,13 +756,35 @@ test('临时文件写入失败时报告浏览器原始错误和失败的操作�
     api.groups,
     {start: 1, end: 9},
     {
-      createTemporary: async () => ({handle, async remove() {}}),
+      createFile: async () => ({handle, name: 'lost.mp4', async remove() {}}),
     },
   ).catch(error => error);
-  assert.match(error.message, /浏览器临时文件读写失败，/);
+  assert.match(error.message, /保存的文件写入失败，/);
   assert.equal(error.cause, lost);
-  assert.equal(lost.diagnostic.target, 'temporary');
+  assert.equal(lost.diagnostic.target, 'destination');
   assert.equal(aborted, 1);
+});
+
+test('边界探测并行读取首尾分片与共享初始化头，不重复下载', async () => {
+  const api = await sampleApi('map', true);
+  const tailStarted = deferred(),
+    releaseHead = deferred();
+  let headAndTailOverlapped = false;
+  api.beforeRead = async url => {
+    if (url === 'part1') {
+      await tailStarted.promise;
+      headAndTailOverlapped = true;
+      await releaseHead.promise;
+    }
+    if (url === 'part4') {
+      tailStarted.resolve();
+      releaseHead.resolve();
+    }
+  };
+  const outputs = await exportSelection(api, {start: 100}, api.groups, {start: 2.5, end: 9.5});
+  assert.ok(headAndTailOverlapped, '首尾分片探测应并行发起');
+  assert.equal(api.starts.length, new Set(api.starts).size, '共享 map 与首尾分片不能重复下载');
+  assert.ok(Math.abs((await inspect(outputs[0].blob)).duration - 7) < 0.1);
 });
 
 test('写入流已出错时，取消输出不会用二次错误替换原因', async () => {

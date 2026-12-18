@@ -100,6 +100,74 @@ test('HTTP errors and ignored ranges fall back instead of returning wrong bytes'
   }
 });
 
+test('definitive 404/416 bypasses fallback and shared 403 failures do not trip direct circuit breaker', async () => {
+  const missing = fixture(async () => ok('', 404));
+  await assert.rejects(missing.request(media, {}), error => error.status === 404 && !error.retryable);
+  assert.equal(missing.fallbacks.length, 0);
+
+  let mode = '403';
+  const calls = [],
+    fallbacks = [];
+  const request = createMediaRequest({
+    pageFetch: async url => {
+      calls.push(url);
+      return mode === '403' ? ok('', 403) : ok('direct', 200);
+    },
+    fallback: async url => {
+      fallbacks.push(url);
+      const error = new Error('expired');
+      error.status = 403;
+      throw error;
+    },
+  });
+  for (let i = 0; i < 4; i++) await assert.rejects(request(media, {}), error => error.status === 403);
+  assert.equal(calls.length, 4);
+  assert.equal(fallbacks.length, 4);
+  mode = 'ok';
+  assert.equal((await request(media, {})).data, 'direct', 'origin 403 must not pause direct reads');
+  assert.equal(calls.length, 5);
+});
+
+test('streaming body resets idle timeout on every chunk and aborts promptly when stalled mid-body', async () => {
+  const progress = [];
+  const slowSteady = fixture(
+    async () => ({
+      ok: true,
+      status: 200,
+      url: media,
+      body: new ReadableStream({
+        async start(controller) {
+          for (const chunk of [new Uint8Array([1, 2]), new Uint8Array([3, 4]), new Uint8Array([5, 6])]) {
+            await new Promise(resolve => setTimeout(resolve, 12));
+            controller.enqueue(chunk);
+          }
+          controller.close();
+        },
+      }),
+    }),
+    {bodyTimeout: 30, maxBodyTimeout: 500},
+  );
+  const steady = await slowSteady.request(media, {type: 'arraybuffer', onProgress: n => progress.push(n)});
+  assert.deepEqual(Array.from(new Uint8Array(steady.data)), [1, 2, 3, 4, 5, 6]);
+  assert.deepEqual(progress, [2, 2, 2]);
+  assert.equal(slowSteady.fallbacks.length, 0);
+
+  const stalledMidBody = fixture(
+    async () => ({
+      ok: true,
+      status: 200,
+      url: media,
+      body: new ReadableStream({
+        start(controller) {
+          controller.enqueue(new Uint8Array([1, 2]));
+        },
+      }),
+    }),
+    {bodyTimeout: 15, maxBodyTimeout: 500},
+  );
+  assert.equal((await stalledMidBody.request(media, {type: 'arraybuffer'})).data, 'fallback');
+});
+
 test('one success forgives earlier failures', async () => {
   let fail = true;
   const f = fixture(async () => {

@@ -68,6 +68,15 @@ test('creating temporary media also cleans up and keeps its own file removable',
   assert.deepEqual(root.removed, [media.handle.name]);
 });
 
+test('removing an already vanished temporary file is idempotent without masking the primary error', async () => {
+  const root = directory({});
+  root.removeEntry = async () => {
+    throw new DOMException('gone', 'NotFoundError');
+  };
+  const media = await createTemporaryMedia({storage: {getDirectory: async () => root}});
+  await media.remove();
+});
+
 test('an export that clearly will not fit stops before downloading', async () => {
   const storage = {estimate: async () => ({quota: 1000, usage: 400})};
   await ensureTemporarySpace(storage, 500);

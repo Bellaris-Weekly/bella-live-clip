@@ -13,7 +13,7 @@ const LIVE_MESSAGES = {
 export function createRequest(gmRequest) {
   return async (
     url,
-    {auth = false, type = 'text', range = null, signal, referer = 'https://live.bilibili.com/'} = {},
+    {auth = false, type = 'text', range = null, signal, referer = 'https://live.bilibili.com/', onProgress} = {},
   ) => {
     signal?.throwIfAborted();
     if (auth && ![API, 'https://api.bilibili.com'].includes(new URL(url).origin)) {
@@ -26,7 +26,9 @@ export function createRequest(gmRequest) {
       headers,
       anonymous: !auth,
       responseType: type,
-      timeout: 45000,
+      timeout: auth ? 30000 : 180000,
+      ...(auth ? {} : {idleTimeout: 20000}),
+      onProgress,
       signal,
       onError: () => new RequestError('网络请求失败，请检查网络和脚本管理器的站点权限。', {retryable: true}),
       onTimeout: () => new RequestError('请求超时，请重试。', {retryable: true}),

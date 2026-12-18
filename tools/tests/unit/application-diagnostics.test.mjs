@@ -762,7 +762,7 @@ test('页面进入前进后退缓存时保留面板，真正离开才销毁', as
   assert.equal(destroyed.length, 0);
 });
 
-test('导出期间拦截关闭页面，结束后解除；空间不足时不开始读取', async () => {
+test('导出期间拦截关闭页面，结束后解除；本地原画保存不再受浏览器临时配额限制', async () => {
   const record = {key: 'replay', room: 123, member: '成员', start: 1000, end: 1100, live: false};
   const f = start({
     url: 'https://live.bilibili.com/123',
@@ -780,8 +780,10 @@ test('导出期间拦截关闭页面，结束后解除；空间不足时不开�
     f.scenario.windowEvents.filter(name => name.endsWith('beforeunload')),
     ['+beforeunload', '-beforeunload'],
   );
-  let exported = false;
+  let spaceChecked = false,
+    exported = false;
   f.scenario.space = async () => {
+    spaceChecked = true;
     throw new Error('浏览器临时空间不足');
   };
   f.scenario.export = async () => {
@@ -789,8 +791,8 @@ test('导出期间拦截关闭页面，结束后解除；空间不足时不开�
     return [];
   };
   await f.scenario.actions.download();
-  assert.equal(exported, false);
-  assert.match(f.scenario.store.status.value.text, /临时空间不足/);
+  assert.equal(spaceChecked, false);
+  assert.equal(exported, true);
 });
 
 test('直播自动增长同步分段、缩略图和导出计划，保留原选区与播放位置', async () => {

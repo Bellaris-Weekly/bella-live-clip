@@ -457,3 +457,122 @@ test('备用节点也失败时报告错误，不无限切换', async () => {
     /权限错误/,
   );
 });
+
+test('投稿流链接临近过期时在导出前静默续签并同步最新媒体', async () => {
+  const video = await fixture('video'),
+    audio = await fixture('audio');
+  const record = submission(false);
+  record.media.video.url = 'https://stale.example/video?deadline=1000';
+  record.media.audio.url = 'https://stale.example/audio?deadline=1000';
+  const freshMedia = {
+    video: {url: 'https://fresh.example/video?deadline=9000', backupUrls: []},
+    audio: {url: 'https://fresh.example/audio?deadline=9000', backupUrls: []},
+    combined: false,
+  };
+  const requestedUrls = [],
+    refreshedRecords = [],
+    notes = [];
+  const read = transport({video, audio});
+  let refreshes = 0;
+  const blob = await exportSubmission(
+    async (url, options) => {
+      requestedUrls.push(url);
+      assert.ok(url.startsWith('https://fresh.example/'), `should never hit stale URL: ${url}`);
+      return read(url.split('?')[0], options);
+    },
+    record,
+    {start: 2, end: 6},
+    {
+      now: () => 900 * 1000,
+      refreshMedia: async () => {
+        refreshes++;
+        return {media: freshMedia};
+      },
+      onMediaRefreshed: updated => refreshedRecords.push(updated),
+      onDiagnostic: values => notes.push(values),
+    },
+  );
+  assert.ok(blob.size > 0);
+  assert.equal(refreshes, 1);
+  assert.equal(refreshedRecords.length, 1);
+  assert.equal(refreshedRecords[0].media.video.url, freshMedia.video.url);
+  assert.deepEqual(notes, [{submissionUrlRefresh: 'precheck'}]);
+  assert.ok(requestedUrls.length > 0);
+});
+
+test('投稿流遇 HTTP 403 时跳过过期备用节点并单飞续签，音视频双轨只刷新一次', async () => {
+  const video = await fixture('video'),
+    audio = await fixture('audio');
+  const record = submission(false);
+  record.media.video = {url: 'https://expired.example/video', backupUrls: ['https://expired-backup.example/video']};
+  record.media.audio = {url: 'https://expired.example/audio', backupUrls: ['https://expired-backup.example/audio']};
+  const freshMedia = {
+    video: {url: 'https://renewed.example/video', backupUrls: []},
+    audio: {url: 'https://renewed.example/audio', backupUrls: []},
+    combined: false,
+  };
+  const hosts = [],
+    notes = [];
+  const read = transport({video, audio});
+  let refreshes = 0;
+  const blob = await exportSubmission(
+    async (url, options) => {
+      hosts.push(new URL(url).hostname);
+      if (url.includes('expired')) throw new RequestError('请求失败（HTTP 403），请重新加载后重试。', {status: 403});
+      return read(url, options);
+    },
+    record,
+    {start: 2, end: 6},
+    {
+      refreshMedia: async () => {
+        refreshes++;
+        await new Promise(resolve => setImmediate(resolve));
+        return {media: freshMedia};
+      },
+      onDiagnostic: values => notes.push(values),
+    },
+  );
+  assert.ok(blob.size > 0);
+  assert.equal(refreshes, 1, 'video and audio 403s must coalesce into one refresh');
+  assert.ok(!hosts.includes('expired-backup.example'), 'must refresh immediately instead of trying stale backups');
+  assert.deepEqual(notes, [{submissionUrlRefresh: 'http403'}]);
+});
+
+test('导出中途 403 续签后若源视频文件大小改变，自动以新源重启导出不拼坏字节', async () => {
+  const original = await fixture('combined', 6, {videoFrames: 300});
+  const replaced = await fixture('combined', 12, {videoFrames: 300});
+  assert.notEqual(original.length, replaced.length);
+  const record = submission(true);
+  record.media.video.url = 'https://v1.example/video';
+  let reads = 0,
+    refreshes = 0;
+  const readV1 = transport({video: original}),
+    readV2 = transport({video: replaced});
+  const blob = await exportSubmission(
+    async (url, options) => {
+      reads++;
+      if (url.includes('v1.example')) {
+        if (reads >= 2) throw new RequestError('请求失败（HTTP 403），请重新加载后重试。', {status: 403});
+        return readV1(url, options);
+      }
+      return readV2(url, options);
+    },
+    record,
+    {start: 2, end: 6},
+    {
+      refreshMedia: async () => {
+        refreshes++;
+        return {media: {video: {url: 'https://v2.example/video', backupUrls: []}, audio: null, combined: true}};
+      },
+    },
+  );
+  assert.equal(refreshes, 1);
+  const input = new Input({source: new BufferSource(await blob.arrayBuffer()), formats: [MP4]});
+  try {
+    assert.ok(Math.abs((await input.computeDuration()) - 4) < 0.05);
+    const first = await new EncodedPacketSink(await input.getPrimaryVideoTrack()).getFirstPacket();
+    assert.equal(first.byteLength, 12, 'restarted export must use the refreshed video cleanly');
+  } finally {
+    input.dispose();
+  }
+});

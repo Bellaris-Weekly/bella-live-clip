@@ -1,38 +1,61 @@
 import {CustomSource, Input, MP4} from 'mediabunny';
-import {requestWithRetry} from '../services/retry-request.js';
+import {raceAbort} from '../shared/abortable-wait.js';
+import {RequestError, requestWithRetry} from '../services/retry-request.js';
 import {createFragmentIndex} from './mp4-index.js';
 
 const CHUNK_SIZE = 1024 * 1024;
 // A node that keeps failing costs a few seconds before its backup is tried.
 const RETRIES_BEFORE_BACKUP = 2;
+const MAX_URL_REFRESHES = 2;
+
+export class MediaReplacedError extends Error {
+  constructor(message = '视频源已更新，正在重新获取。') {
+    super(message);
+    this.name = 'MediaReplacedError';
+  }
+}
 
 // Each source owns its transport lifetime; the library owns its bounded cache.
 export function remoteMp4Source(
   request,
   descriptor,
-  {signal, referer, onRead = () => {}, onRetry = () => {}, onIndex = () => {}} = {},
+  {signal, referer, onRead = () => {}, onRetry = () => {}, onIndex = () => {}, refreshUrls} = {},
 ) {
   const api = typeof request === 'function' ? {request} : request;
   const controller = new AbortController();
   const abort = () => controller.abort(signal.reason);
   signal?.addEventListener('abort', abort, {once: true});
   if (signal?.aborted) abort();
-  const urls = [descriptor.url, ...(descriptor.backupUrls ?? [])];
+  let urls = [descriptor.url, ...(descriptor.backupUrls ?? [])];
   let sizePromise,
     size,
     prefix,
     trailer,
-    active = 0;
+    active = 0,
+    generation = 0,
+    verifySize = false;
   async function fetchRange(options) {
     for (;;) {
       const last = active === urls.length - 1;
       try {
-        return await requestWithRetry(api, urls[active], options, {
+        return await requestWithRetry(api, urls[active], verifySize ? {...options, needHeaders: true} : options, {
           onRetry: state => onRetry(state, descriptor),
           limit: last ? Infinity : RETRIES_BEFORE_BACKUP,
         });
       } catch (error) {
         controller.signal.throwIfAborted();
+        // Signed primary and backup URLs share one expiry window; refresh once
+        // instead of burning every stale backup host on HTTP 403.
+        if (error instanceof RequestError && error.status === 403 && refreshUrls && generation < MAX_URL_REFRESHES) {
+          const refreshed = await refreshUrls(generation, controller.signal);
+          controller.signal.throwIfAborted();
+          if (!refreshed?.url) throw error;
+          generation++;
+          urls = [refreshed.url, ...(refreshed.backupUrls ?? [])];
+          active = 0;
+          if (size !== undefined) verifySize = true;
+          continue;
+        }
         if (last) throw error;
         active++;
       }
@@ -53,6 +76,10 @@ export function remoteMp4Source(
     controller.signal.throwIfAborted();
     const match = /^content-range:\s*bytes\s+(\d+)-(\d+)\/(\d+)\s*$/im.exec(response.headers ?? '');
     const bytes = new Uint8Array(response.data);
+    if (verifySize) {
+      if (!match || Number(match[3]) !== size) throw new MediaReplacedError();
+      verifySize = false;
+    }
     if (
       bytes.byteLength !== end - start ||
       (!match && size === undefined) ||
@@ -129,13 +156,49 @@ export function remoteMp4Source(
 }
 
 export function openSubmissionMedia(request, submission, options = {}) {
-  const descriptor = options.preview ? submission.previewMedia : submission.media;
+  let currentMedia = options.preview ? submission.previewMedia : submission.media;
+  let currentGeneration = 0,
+    pendingRefresh = null;
+  const refreshFor = options.refreshMedia
+    ? kind => async (seenGeneration, signal) => {
+        if (currentGeneration > seenGeneration) return currentMedia[kind];
+        if (!pendingRefresh) {
+          pendingRefresh = Promise.resolve(options.refreshMedia(signal))
+            .then(updated => {
+              const nextMedia = options.preview ? (updated?.previewMedia ?? updated?.media) : updated?.media;
+              if (!nextMedia?.video || (!nextMedia.combined && currentMedia.audio && !nextMedia.audio)) {
+                throw new MediaReplacedError('刷新后的视频流结构发生变化，正在重新获取。');
+              }
+              currentMedia = nextMedia;
+              currentGeneration++;
+              return currentMedia;
+            })
+            .finally(() => {
+              pendingRefresh = null;
+            });
+        }
+        const next = await raceAbort(pendingRefresh, signal);
+        return next[kind];
+      }
+    : null;
   const settings = {...options, referer: submission.referer};
-  const videoInput = new Input({source: remoteMp4Source(request, descriptor.video, settings), formats: [MP4]});
-  const audioInput = descriptor.combined
+  const videoInput = new Input({
+    source: remoteMp4Source(request, currentMedia.video, {
+      ...settings,
+      ...(refreshFor ? {refreshUrls: refreshFor('video')} : {}),
+    }),
+    formats: [MP4],
+  });
+  const audioInput = currentMedia.combined
     ? videoInput
-    : descriptor.audio
-      ? new Input({source: remoteMp4Source(request, descriptor.audio, settings), formats: [MP4]})
+    : currentMedia.audio
+      ? new Input({
+          source: remoteMp4Source(request, currentMedia.audio, {
+            ...settings,
+            ...(refreshFor ? {refreshUrls: refreshFor('audio')} : {}),
+          }),
+          formats: [MP4],
+        })
       : null;
   return {
     videoInput,
@@ -145,7 +208,7 @@ export function openSubmissionMedia(request, submission, options = {}) {
       const video = await videoInput.getPrimaryVideoTrack();
       const audios = audioInput ? await audioInput.getAudioTracks() : [];
       if (!video || (await video.getCodec()) !== 'avc') throw new Error('当前视频没有可用的 H.264 画面。');
-      if (!descriptor.combined && descriptor.audio && !audios.length)
+      if (!currentMedia.combined && currentMedia.audio && !audios.length)
         throw new Error('音频文件缺少音轨，已停止导出以避免丢失声音。');
       if ((await Promise.all(audios.map(track => track.getCodec()))).some(codec => codec !== 'aac'))
         throw new Error('当前视频的音频不是受支持的 AAC 格式。');
