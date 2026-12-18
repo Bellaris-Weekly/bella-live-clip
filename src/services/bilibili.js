@@ -6,6 +6,7 @@ import {RequestError} from './retry-request.js';
 const API = 'https://api.live.bilibili.com';
 const LIVE_MESSAGES = {
   '-101': '请先在这个浏览器中登录 B 站，再点击刷新。',
+  100: '场次时间范围已变化或直播已结束，请刷新场次列表后重试。',
   301: '当前账号没有该主播的回放剪辑权限。',
   202: '这个场次已失效或暂时无法剪辑，请换一场重试。',
 };

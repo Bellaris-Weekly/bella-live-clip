@@ -1,3 +1,5 @@
+import {recordSpan} from '../domain/records.js';
+
 // New live footage lands in batches about every 10 s.
 const LIVE_INTERVAL = 10000;
 
@@ -7,13 +9,7 @@ export function createRecordingUpdater({api, onUpdate, canRefresh = () => true, 
   let generation = 0,
     timer,
     controller;
-  const read = (record, signal) =>
-    api.clips(
-      record,
-      0,
-      record.live ? Math.max(0, Math.floor(Date.now() / 1000) - record.start) : record.end - record.start,
-      signal,
-    );
+  const read = (record, signal) => api.clips(record, 0, recordSpan(record), signal);
   function stop() {
     generation++;
     clearTimeout(timer);

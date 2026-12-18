@@ -109,6 +109,7 @@ export function createComposer({
             stage: state?.sent ? 'sent' : state?.uploaded ? 'uploaded' : own.stage,
             status: failure.status,
             path: failure.diagnostic?.path,
+            ...(own.directFallbackError ? {directFallbackError: own.directFallbackError} : {}),
           },
         },
         error,
@@ -358,6 +359,10 @@ export function createComposer({
               onStage(stage) {
                 own.stage = stage;
                 render(own);
+              },
+              onFallback(error) {
+                own.directFallbackError = error?.message || String(error);
+                own.log.note({directFallbackError: own.directFallbackError});
               },
               onProgress(value) {
                 own.upload = value;

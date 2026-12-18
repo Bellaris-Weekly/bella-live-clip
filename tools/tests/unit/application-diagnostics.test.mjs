@@ -129,6 +129,7 @@ function start({
   total = 100,
   groups = [],
   clips = async () => streams,
+  history = async () => [],
   settings = {},
 } = {}) {
   let page = url;
@@ -164,6 +165,9 @@ function start({
         load: async (record, signal) => {
           scenario.loads.push({record, signal});
           return {total, streams};
+        },
+        setRecord(next) {
+          (scenario.recordUpdates ??= []).push(next);
         },
         extend(parts) {
           return {streams: parts, total: parts.at(-1).end_time - scenario.loads.at(-1).record.start, changed: true};
@@ -234,9 +238,9 @@ function start({
   });
   const api = {
     request: async () => ({data: ''}),
-    history: async () => {
+    history: async (...args) => {
       scenario.historyCalls = (scenario.historyCalls || 0) + 1;
-      return [];
+      return history(...args);
     },
     current,
     clips,
@@ -1068,4 +1072,80 @@ test('正常浏览列表、打开场次和刷新录像也完整记录，便于�
   await video.app.open();
   await settle();
   assert.ok(video.events.some(event => event.event === 'video_load_completed'));
+});
+
+test('直播中刚下播导致 clips 报 code 100 时，自动查回放转已结束、补拉终稿并停止轮询', async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const record = {key: 'live-ended', uid: 42, room: 123, member: '测试', start: now - 300, end: now, live: true};
+  const finalEnd = now - 120;
+  const clipCalls = [];
+  const historyMembers = [];
+  const finalStreams = [{start_time: record.start, end_time: finalEnd, stream: 'https://media.example/final.m3u8'}];
+  const f = start({
+    url: 'https://live.bilibili.com/123',
+    current: async () => record,
+    streams: [{start_time: record.start, end_time: finalEnd - 20, stream: 'https://media.example/live.m3u8'}],
+    total: finalEnd - 20 - record.start,
+    history: async member => {
+      historyMembers.push(member);
+      return [{...record, live: false, end: finalEnd}];
+    },
+    clips: async (owner, startAt, endAt) => {
+      clipCalls.push({live: owner.live, startAt, endAt});
+      if (owner.live) {
+        const error = new Error('B 站返回 100：非法参数');
+        error.code = 100;
+        throw error;
+      }
+      return finalStreams;
+    },
+  });
+  await f.app.open();
+  assert.equal(f.scenario.store.record.value.live, true);
+  assert.equal(f.timers.size, 1, '直播中已开启定时轮询');
+  await f.scenario.actions.refreshEditor();
+  await settle();
+  assert.equal(f.failures.length, 0, '下播自愈后不应记录刷新失败');
+  assert.equal(f.scenario.store.record.value.live, false);
+  assert.equal(f.scenario.store.record.value.end, finalEnd);
+  assert.equal(f.scenario.recordUpdates.at(-1).live, false);
+  assert.equal(f.scenario.recordUpdates.at(-1).end, finalEnd);
+  assert.equal(f.timers.size, 0, '转已结束后停止直播轮询');
+  assert.ok(
+    historyMembers.some(m => m.uid === 42 && m.name === '测试' && m.room === 123),
+    '应按当前场次的身份查询回放列表',
+  );
+  assert.equal(clipCalls.length, 2);
+  assert.equal(clipCalls[0].live, true);
+  assert.equal(clipCalls[1].live, false);
+  assert.equal(clipCalls[1].endAt, finalEnd - record.start);
+});
+
+test('直播中客户端时钟偏快导致 code 100 且回放列表尚未落库时，回退请求终点并正常加载', async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const record = {key: 'live-skew', uid: 42, room: 123, member: '测试', start: now - 300, end: now, live: true};
+  const clipEnds = [];
+  const f = start({
+    url: 'https://live.bilibili.com/123',
+    current: async () => record,
+    streams: [{start_time: record.start, end_time: now - 40, stream: 'https://media.example/live.m3u8'}],
+    total: 260,
+    history: async () => [],
+    clips: async (owner, startAt, endAt) => {
+      clipEnds.push(endAt);
+      if (endAt > 280) {
+        const error = new Error('B 站返回 100：非法参数');
+        error.code = 100;
+        throw error;
+      }
+      return [{start_time: record.start, end_time: now - 35, stream: 'https://media.example/live-2.m3u8'}];
+    },
+  });
+  await f.app.open();
+  await f.scenario.actions.refreshEditor();
+  await settle();
+  assert.equal(f.failures.length, 0);
+  assert.equal(f.scenario.store.record.value.live, true, '仍在直播中不误判为下播');
+  assert.equal(clipEnds.length, 2);
+  assert.ok(clipEnds[1] < clipEnds[0], '收到 100 后回退了 end_time 重试');
 });

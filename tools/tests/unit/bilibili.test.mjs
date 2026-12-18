@@ -258,3 +258,11 @@ test('cancellation stops lookup even when a transport returns late data', async 
   await assert.rejects(api.current(MEMBERS[4]), e => e === error);
   assert.equal(calls, 1);
 });
+
+test('GetUserSliceStream 返回 code 100 时保留错误码并给出清晰说明', async () => {
+  const api = new BiliApi(async () => ({data: JSON.stringify({code: 100, message: '非法参数'})}));
+  await assert.rejects(
+    api.clips({uid: 1, key: '987654321098765432', start: 100, end: 200, live: true}, 0, 100),
+    error => error.code === 100 && /场次时间范围已变化或直播已结束/.test(error.message),
+  );
+});

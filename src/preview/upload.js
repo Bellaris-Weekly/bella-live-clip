@@ -155,7 +155,7 @@ export function createClipUpload({client, transport, put = putCosPart, sleep = d
     directComplete = false;
   const post = (path, body, signal) => client.request(path, {method: 'POST', body, signal});
   return {
-    async run(file, {mid, line, options, signal, onProgress, onStage}) {
+    async run(file, {mid, line, options, signal, onProgress, onStage, onFallback}) {
       if (file.size <= 0 || file.size > options.max_file_bytes) throw new Error('文件为空或超过上传大小上限');
       const body = {account_mid: mid, file_name: file.name, size: file.size, line: line || 'bda2'};
       try {
@@ -177,6 +177,7 @@ export function createClipUpload({client, transport, put = putCosPart, sleep = d
             } catch (error) {
               signal.throwIfAborted();
               if (!options.cos_enabled) throw error;
+              onFallback?.(error);
               await client.request(`/uploads/${direct.id}`, {method: 'DELETE', signal}).catch(() => {});
               direct = null;
               onStage('正在切换备用上传通道');

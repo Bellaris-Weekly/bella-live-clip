@@ -874,3 +874,72 @@ test('fullscreen native seeks keep the existing frame visible without blacking o
   assert.equal(f.instances.length, 1, 'native seek resets reload counter instead of rebuilding hls');
   f.player.destroy();
 });
+
+test('非编码致命 mediaError 自动重建一次并保留播放状态，编码错误不无意义重建', async () => {
+  const errors = [];
+  let playCalls = 0;
+  const f = playerFixture(async () => [{start_time: 1000, end_time: 2000, stream: 'first'}], {
+    onError: error => errors.push(error),
+  });
+  f.video.play = async () => {
+    playCalls++;
+    f.video.paused = false;
+  };
+  await f.player.load({key: 'm1', start: 1000, end: 2000, live: false}, new AbortController().signal);
+  f.player.seek(300);
+  f.video.paused = false;
+  f.video.currentTime = 305;
+  const mediaErr = {type: 'mediaError', details: 'bufferAppendError', fatal: true};
+  f.instances[0].events.get('hlsError')(null, mediaErr);
+  assert.equal(errors.length, 0, '首次非编码 mediaError 应静默自动重建');
+  assert.equal(f.instances.length, 2);
+  assert.equal(f.instances[0].destroyed, true);
+  assert.equal(f.instances[1].config.startPosition, 300);
+  assert.equal(playCalls, 1, '重建后保持播放状态');
+
+  // 同一位置再次发生致命 mediaError 不死循环，直接上报失败
+  f.instances[1].events.get('hlsError')(null, mediaErr);
+  assert.equal(f.instances.length, 2);
+  assert.equal(errors.length, 1);
+
+  // 切换到新位置后重置恢复预算；再次遇到非编码 mediaError 可重新恢复一次
+  f.player.seek(400);
+  f.instances[1].events.get('hlsError')(null, mediaErr);
+  assert.equal(f.instances.length, 3, '新位置应重新获得一次自动恢复预算');
+  assert.equal(errors.length, 1);
+
+  // 编码不支持错误即使在新位置也不重建，直接上报失败
+  f.player.seek(500);
+  f.instances[2].events.get('hlsError')(null, {
+    type: 'mediaError',
+    details: 'bufferAddCodecError',
+    fatal: true,
+    mimeType: 'video/mp4;codecs=hvc1.1.6.L150.90',
+  });
+  assert.equal(f.instances.length, 3, '编码不支持错误不能重建');
+  assert.equal(errors.length, 2);
+  f.player.destroy();
+});
+
+test('直播场次通过 setRecord 转已结束后仍允许补齐末段并随后锁定分段数', async () => {
+  const record = {key: 'live-1', start: 1000, end: 1100, live: true};
+  const f = playerFixture(async () => [{start_time: 1000, end_time: 1100, stream: 'p1'}]);
+  await f.player.load(record, new AbortController().signal);
+  f.player.setRecord({...record, live: false, end: 1250});
+  const finalUpdate = f.player.extend([
+    {start_time: 1000, end_time: 1100, stream: 'p1'},
+    {start_time: 1120, end_time: 1250, stream: 'p2'},
+  ]);
+  assert.ok(finalUpdate, '直播转下播的终稿更新应允许追加新分段');
+  assert.equal(finalUpdate.total, 250);
+  assert.equal(
+    f.player.extend([
+      {start_time: 1000, end_time: 1100, stream: 'p1'},
+      {start_time: 1120, end_time: 1250, stream: 'p2'},
+      {start_time: 1260, end_time: 1300, stream: 'p3'},
+    ]),
+    null,
+    '下播终稿落地后应锁定回放分段数',
+  );
+  f.player.destroy();
+});

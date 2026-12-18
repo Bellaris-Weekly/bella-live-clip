@@ -169,13 +169,22 @@ const uploadOptions = signal => ({
 test('direct transfer failure cancels UPOS, signs each COS part, completes and polls the relay', async () => {
   const fixture = uploadFixture();
   const transport = {request: async () => ({status: 503})};
+  const fallbacks = [];
   const uploader = createClipUpload({
     ...fixture,
     transport,
     sleep: async () => {},
     put: async (url, blob) => fixture.chunks.push([url, await blob.text()]),
   });
-  assert.equal(await uploader.run(file, uploadOptions(new AbortController().signal)), 'cos');
+  assert.equal(
+    await uploader.run(file, {
+      ...uploadOptions(new AbortController().signal),
+      onFallback: error => fallbacks.push(error),
+    }),
+    'cos',
+  );
+  assert.equal(fallbacks.length, 1);
+  assert.match(fallbacks[0].message, /503/);
   assert.deepEqual(
     fixture.chunks.map(chunk => chunk[1]),
     ['abcd', 'efgh', 'ij'],

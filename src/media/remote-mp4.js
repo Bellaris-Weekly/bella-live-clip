@@ -1,11 +1,13 @@
 import {CustomSource, Input, MP4} from 'mediabunny';
-import {raceAbort} from '../shared/abortable-wait.js';
+import {raceAbort, sleep} from '../shared/abortable-wait.js';
+import {annotate} from '../shared/errors.js';
 import {RequestError, requestWithRetry} from '../services/retry-request.js';
 import {createFragmentIndex} from './mp4-index.js';
 
 const CHUNK_SIZE = 1024 * 1024;
 // A node that keeps failing costs a few seconds before its backup is tried.
 const RETRIES_BEFORE_BACKUP = 2;
+const RANGE_MISMATCH_RETRIES = 2;
 const MAX_URL_REFRESHES = 2;
 
 export class MediaReplacedError extends Error {
@@ -34,14 +36,61 @@ export function remoteMp4Source(
     active = 0,
     generation = 0,
     verifySize = false;
-  async function fetchRange(options) {
+  async function fetchRange(start, end, options) {
+    let mismatchRetries = 0;
     for (;;) {
       const last = active === urls.length - 1;
       try {
-        return await requestWithRetry(api, urls[active], verifySize ? {...options, needHeaders: true} : options, {
-          onRetry: state => onRetry(state, descriptor),
-          limit: last ? Infinity : RETRIES_BEFORE_BACKUP,
-        });
+        const response = await requestWithRetry(
+          api,
+          urls[active],
+          verifySize ? {...options, needHeaders: true} : options,
+          {
+            onRetry: state => onRetry(state, descriptor),
+            limit: last ? Infinity : RETRIES_BEFORE_BACKUP,
+          },
+        );
+        controller.signal.throwIfAborted();
+        const match = /^content-range:\s*bytes\s+(\d+)-(\d+)\/(\d+)\s*$/im.exec(response.headers ?? '');
+        const bytes = new Uint8Array(response.data);
+        if (verifySize) {
+          if (!match || Number(match[3]) !== size) throw new MediaReplacedError();
+          verifySize = false;
+        }
+        const sizeChanged = Boolean(match && size !== undefined && Number(match[3]) !== size);
+        const badRange =
+          bytes.byteLength !== end - start ||
+          (!match && size === undefined) ||
+          (match && (Number(match[1]) !== start || Number(match[2]) !== end - 1 || Number(match[3]) < end)) ||
+          sizeChanged;
+        if (badRange) {
+          const error = annotate(new Error('视频服务器返回的字节范围不一致，请重新载入视频。'), {
+            expectedStart: start,
+            expectedEnd: end - 1,
+            expectedLength: end - start,
+            actualLength: bytes.byteLength,
+            contentRange: match?.[0] ?? null,
+          });
+          if (!sizeChanged && mismatchRetries < RANGE_MISMATCH_RETRIES) {
+            mismatchRetries++;
+            const delay = 500 * mismatchRetries;
+            onRetry({attempt: mismatchRetries, delay}, descriptor);
+            try {
+              await sleep(delay, controller.signal);
+            } finally {
+              onRetry(null, descriptor);
+            }
+            continue;
+          }
+          if (!sizeChanged && !last) {
+            mismatchRetries = 0;
+            active++;
+            continue;
+          }
+          throw error;
+        }
+        if (match) size = Number(match[3]);
+        return bytes;
       } catch (error) {
         controller.signal.throwIfAborted();
         // Signed primary and backup URLs share one expiry window; refresh once
@@ -53,10 +102,12 @@ export function remoteMp4Source(
           generation++;
           urls = [refreshed.url, ...(refreshed.backupUrls ?? [])];
           active = 0;
+          mismatchRetries = 0;
           if (size !== undefined) verifySize = true;
           continue;
         }
-        if (last) throw error;
+        if (last || error instanceof MediaReplacedError || error?.diagnostic?.expectedLength !== undefined) throw error;
+        mismatchRetries = 0;
         active++;
       }
     }
@@ -66,32 +117,13 @@ export function remoteMp4Source(
     const range = {offset: start, length: end - start};
     // Only the manager can read Content-Range. Once the first read has fixed the
     // file size, a direct 206 of exactly the requested length is sufficient.
-    const response = await fetchRange({
+    const bytes = await fetchRange(start, end, {
       type: 'arraybuffer',
       range,
       referer,
       signal: controller.signal,
       needHeaders: size === undefined,
     });
-    controller.signal.throwIfAborted();
-    const match = /^content-range:\s*bytes\s+(\d+)-(\d+)\/(\d+)\s*$/im.exec(response.headers ?? '');
-    const bytes = new Uint8Array(response.data);
-    if (verifySize) {
-      if (!match || Number(match[3]) !== size) throw new MediaReplacedError();
-      verifySize = false;
-    }
-    if (
-      bytes.byteLength !== end - start ||
-      (!match && size === undefined) ||
-      (match &&
-        (Number(match[1]) !== start ||
-          Number(match[2]) !== end - 1 ||
-          Number(match[3]) < end ||
-          (size !== undefined && Number(match[3]) !== size)))
-    ) {
-      throw new Error('视频服务器返回的字节范围不一致，请重新载入视频。');
-    }
-    if (match) size = Number(match[3]);
     onRead(bytes.byteLength, descriptor);
     return bytes;
   }

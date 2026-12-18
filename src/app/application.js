@@ -35,7 +35,7 @@ import {createPlayback, bindVideoControls} from '../media/playback.js';
 import {createThumbnails} from '../media/thumbnails.js';
 import {sharePlaylists} from '../services/shared-playlists.js';
 import {estimateRecordingRate, estimateSelectionBytes, estimateSubmissionBytes} from '../media/recording-estimate.js';
-import {EXPORT_MODES, MEMBERS, hasSchedule, roomIdFromUrl} from '../domain/records.js';
+import {EXPORT_MODES, MEMBERS, hasSchedule, recordSpan, roomIdFromUrl} from '../domain/records.js';
 import {raceAbort} from '../shared/abortable-wait.js';
 import {clamp} from '../shared/math.js';
 import {formatDuration, formatTimeRange, formatBytes, formatTime} from '../shared/format.js';
@@ -313,9 +313,81 @@ export function createApp({
     librariesWarmed = false,
     warmedRoom = null,
     warmedClips = null;
+  const LIVE_END_LOOKUP_COOLDOWN = 10_000;
+  const LIVE_CLOCK_SKEW_BACKOFF = 30;
+  const endedRecords = new Map();
+  const lastEndLookup = new Map();
+  function syncEndedRecord(owner) {
+    if (!owner || !endedRecords.has(owner.key)) return false;
+    const end = endedRecords.get(owner.key);
+    const active = currentRecord();
+    if (active?.key !== owner.key || !active.live) return false;
+    const updated = {...active, live: false, end};
+    store.record.value = updated;
+    updater.stop();
+    player?.setRecord?.(updated);
+    return true;
+  }
+  async function lookupEndedRecord(owner, signal) {
+    if (endedRecords.has(owner.key)) return {...owner, live: false, end: endedRecords.get(owner.key)};
+    if (!owner.uid || typeof api.history !== 'function') return null;
+    const checked = lastEndLookup.get(owner.key);
+    if (checked !== undefined && Date.now() - checked < LIVE_END_LOOKUP_COOLDOWN) return null;
+    try {
+      const list = await api.history({uid: owner.uid, name: owner.member, room: owner.room}, signal);
+      signal?.throwIfAborted();
+      const matched = list.find(
+        item => item.key === owner.key && !item.live && Number.isFinite(item.end) && item.end > owner.start,
+      );
+      if (matched) {
+        endedRecords.set(owner.key, matched.end);
+        lastEndLookup.delete(owner.key);
+        return {...owner, live: false, end: matched.end};
+      }
+      lastEndLookup.set(owner.key, Date.now());
+      return null;
+    } catch {
+      signal?.throwIfAborted();
+      return null;
+    }
+  }
   const readClips = async (owner, start, end, signal) => {
-    const parts = await api.clips(owner, start, end, signal);
-    return recordingStreams(owner, parts, playlists.request, signal);
+    if (owner.live && endedRecords.has(owner.key)) {
+      const settled = {...owner, live: false, end: endedRecords.get(owner.key)};
+      const parts = await api.clips(settled, start, Math.min(end, recordSpan(settled)), signal);
+      if (!isReady()) syncEndedRecord(settled);
+      return recordingStreams(settled, parts, playlists.request, signal);
+    }
+    try {
+      const parts = await api.clips(owner, start, end, signal);
+      return recordingStreams(owner, parts, playlists.request, signal);
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (error?.code !== 100 || !owner.live) throw error;
+      const settled = await lookupEndedRecord(owner, signal);
+      if (settled) {
+        const parts = await api.clips(settled, start, Math.min(end, recordSpan(settled)), signal);
+        if (!isReady()) syncEndedRecord(settled);
+        return recordingStreams(settled, parts, playlists.request, signal);
+      }
+      const candidates = [];
+      const stepped = Math.max(start + 1, end - LIVE_CLOCK_SKEW_BACKOFF);
+      if (stepped < end) candidates.push(stepped);
+      if (currentRecord()?.key === owner.key && recordStreams.length) {
+        const knownEnd = Math.floor(recordStreams.at(-1).end_time - owner.start);
+        if (knownEnd > start && knownEnd < (candidates.at(-1) ?? end)) candidates.push(knownEnd);
+      }
+      for (const fallbackEnd of candidates) {
+        try {
+          const parts = await api.clips(owner, start, fallbackEnd, signal);
+          return recordingStreams(owner, parts, playlists.request, signal);
+        } catch (retryError) {
+          signal?.throwIfAborted();
+          if (retryError?.code !== 100) throw retryError;
+        }
+      }
+      throw error;
+    }
   };
   const mediaApi = {
     request: playlists.request,
@@ -324,7 +396,9 @@ export function createApp({
         const pending = warmedClips.promise;
         warmedClips = null;
         try {
-          return await raceAbort(pending, signal);
+          const streams = await raceAbort(pending, signal);
+          if (!isReady()) syncEndedRecord(owner);
+          return streams;
         } catch (error) {
           signal?.throwIfAborted();
           if (error?.name === 'AbortError') throw error;
@@ -543,9 +617,10 @@ export function createApp({
     });
   }
   function applyStreams(parts) {
+    const ended = syncEndedRecord(currentRecord());
     const next = player.extend(parts);
     if (!next) return;
-    if (!next.changed) {
+    if (!next.changed && !ended) {
       recordStreams = next.streams;
       recordingPlan = new RecordingPlan(mediaApi, recordStreams, recordingController.signal, recordingPlan?.clocks);
       return;
@@ -760,6 +835,9 @@ export function createApp({
       .catch(() => {});
   }
   async function loadRecord(next, signal) {
+    if (next.live && endedRecords.has(next.key)) {
+      next = {...next, live: false, end: endedRecords.get(next.key)};
+    }
     usePlayer('live');
     previewDiagnostic = diagnostics.begin('preview', {pageUrl: readPageUrl(), record: next});
     batch(() => {
@@ -839,7 +917,7 @@ export function createApp({
     const promise = (async () => {
       const next = await api.current(source, signal, {allowOffline: true});
       if (next && !signal.aborted) {
-        const end = Math.max(1, (next.live ? Math.floor(Date.now() / 1000) : next.end) - next.start);
+        const end = Math.max(1, recordSpan(next));
         const clipsPromise = readClips(next, 0, end, signal);
         warmedClips = {key: next.key, time: Date.now(), promise: clipsPromise};
         void clipsPromise

@@ -1,3 +1,4 @@
+import {recordSpan} from '../domain/records.js';
 import {clamp} from '../shared/math.js';
 import {playMedia} from './playback.js';
 import {playlistDurations} from './playlist.js';
@@ -10,7 +11,8 @@ const EVENT = {
   FRAG_LOADED: 'hlsFragLoaded',
   INIT_PTS_FOUND: 'hlsInitPtsFound',
 };
-const NETWORK_ERROR = 'networkError';
+const NETWORK_ERROR = 'networkError',
+  MEDIA_ERROR = 'mediaError';
 
 // Parsing is cheap but initializing the library is not, and this script runs on
 // every Bilibili page, so it starts the first time a recording opens.
@@ -162,6 +164,7 @@ export function createPlayer({
 }) {
   let hls,
     record,
+    liveSession = false,
     streams = [],
     index = -1,
     generation = 0,
@@ -178,6 +181,7 @@ export function createPlayer({
     reloads = new Map(),
     recoveries = 0,
     renewed = false,
+    mediaRecovered = false,
     failed = false,
     renewal = null,
     playlist = null;
@@ -286,7 +290,7 @@ export function createPlayer({
     attach(index, (Number.isFinite(target) ? target : video.currentTime) + BOUNDARY_GAP);
     if (playing) void playMedia(video, status);
   }
-  const requestedEnd = () => (record.live ? Math.floor(Date.now() / 1000) : record.end) - record.start;
+  const requestedEnd = () => recordSpan(record);
   function fail(data) {
     failed = true;
     onError(previewError(data));
@@ -350,6 +354,11 @@ export function createPlayer({
       if (data.type === NETWORK_ERROR && !renewed) {
         renewed = true;
         void renew(data);
+      } else if (data.type === MEDIA_ERROR && !isCodecError(data) && !mediaRecovered) {
+        mediaRecovered = true;
+        const playing = !video.paused;
+        attach(index, Number.isFinite(target) ? target : video.currentTime);
+        if (playing) void playMedia(video, status);
       } else fail(data);
     });
     hls.on(EVENT.MANIFEST_PARSED, () => {
@@ -408,6 +417,7 @@ export function createPlayer({
     reloads.clear();
     recoveries = 0;
     renewed = false;
+    mediaRecovered = false;
     // Prefer the loaded stream so a time on a shared boundary does not reload the previous one.
     const contains = p =>
       p.end_time > p.start_time && time >= p.start_time - record.start && time <= p.end_time - record.start;
@@ -443,6 +453,7 @@ export function createPlayer({
       reloads.clear();
       recoveries = 0;
       renewed = false;
+      mediaRecovered = false;
     }
     if (!fragments.length) return;
     const safe = clearBoundary(video.currentTime);
@@ -516,6 +527,7 @@ export function createPlayer({
     renewal = null;
     failed = false;
     renewed = false;
+    mediaRecovered = false;
     hls?.destroy();
     hls = null;
     fragments = [];
@@ -525,6 +537,7 @@ export function createPlayer({
     video.removeAttribute('src');
     video.load();
     streams = [];
+    liveSession = false;
     index = -1;
     target = null;
     notified = false;
@@ -547,12 +560,17 @@ export function createPlayer({
     video.ontimeupdate = video.onwaiting = video.onplaying = null;
   }
   function availableTotal() {
-    return (record.live ? streams.at(-1).end_time : record.end) - record.start;
+    const end = record.live ? streams.at(-1).end_time : Math.max(record.end, streams.at(-1).end_time);
+    return end - record.start;
+  }
+  function setRecord(nextRecord) {
+    if (!record || !nextRecord || record.key !== nextRecord.key) return;
+    record = nextRecord;
   }
   function extend(next) {
     // Ignore partial/regressing responses. Stable segment indices also keep the
     // active HLS player and an existing selection attached to the same segment.
-    if (!record || next.length < streams.length || !next.length || (!record.live && next.length !== streams.length))
+    if (!record || next.length < streams.length || !next.length || (!liveSession && next.length !== streams.length))
       return null;
     if (
       next.some(
@@ -569,6 +587,7 @@ export function createPlayer({
       return null;
     const changed = next.length !== streams.length || next.some((part, i) => part.end_time !== streams[i].end_time);
     streams = next;
+    if (!record.live) liveSession = false;
     return {streams, total: availableTotal(), changed};
   }
   // A real still replaces the room cover as soon as the frame index reaches it.
@@ -597,6 +616,7 @@ export function createPlayer({
       clear();
       const token = generation;
       record = nextRecord;
+      liveSession = Boolean(nextRecord.live);
       waiting('正在加载…');
       showStill(record.poster);
       try {
@@ -615,6 +635,7 @@ export function createPlayer({
       }
     },
     extend,
+    setRecord,
     seek,
     clear,
     destroy,

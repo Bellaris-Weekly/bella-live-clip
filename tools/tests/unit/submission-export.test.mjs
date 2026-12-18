@@ -576,3 +576,76 @@ test('导出中途 403 续签后若源视频文件大小改变，自动以新源
     input.dispose();
   }
 });
+
+test('投稿分片偶发截断时自动重试同一范围并恢复导出', async () => {
+  const data = await fixture('combined');
+  const read = transport({video: data});
+  const record = submission(true);
+  let truncated = false;
+  let attempts = 0;
+  const realSetTimeout = setTimeout;
+  globalThis.setTimeout = (fn, delay, ...rest) => realSetTimeout(fn, Math.min(delay, 1), ...rest);
+  try {
+    const blob = await exportSubmission(
+      async (url, options) => {
+        attempts++;
+        const response = await read(url, options);
+        if (!options.needHeaders && !truncated) {
+          truncated = true;
+          return {data: response.data.slice(0, Math.max(1, response.data.byteLength - 4))};
+        }
+        return response;
+      },
+      record,
+      {start: 2, end: 6},
+    );
+    assert.ok(blob.size > 0);
+    assert.equal(truncated, true);
+    assert.ok(attempts >= 3);
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+  }
+});
+
+test('主节点持续返回截断字节时切换到备用节点完成导出，无健康节点时附带范围诊断', async () => {
+  const data = await fixture('combined');
+  const read = transport({video: data});
+  const record = submission(true);
+  record.media.video.backupUrls = ['https://backup.example/video'];
+  const hosts = [];
+  const realSetTimeout = setTimeout;
+  globalThis.setTimeout = (fn, delay, ...rest) => realSetTimeout(fn, Math.min(delay, 1), ...rest);
+  try {
+    const blob = await exportSubmission(
+      async (url, options) => {
+        hosts.push(new URL(url).hostname);
+        const response = await read(url, options);
+        if (url.includes('media.example') && !options.needHeaders) {
+          return {data: response.data.slice(0, 1)};
+        }
+        return response;
+      },
+      record,
+      {start: 2, end: 6},
+    );
+    assert.ok(blob.size > 0);
+    assert.ok(hosts.includes('backup.example'), '主节点持续截断后应切换到备用节点');
+
+    await assert.rejects(
+      exportSubmission(
+        async (url, options) => {
+          const response = await read(url, options);
+          return options.needHeaders ? response : {data: response.data.slice(0, 1)};
+        },
+        submission(true),
+        {start: 2, end: 6},
+      ),
+      error =>
+        /字节范围不一致/.test(error.message) &&
+        error.diagnostic?.actualLength === 1 &&
+        error.diagnostic?.expectedLength > 1,
+    );
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+  }
+});

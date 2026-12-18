@@ -132,6 +132,10 @@ export function recordFromRoom(info, member, now = Date.now() / 1000) {
   };
 }
 
+export function recordSpan(record, now = Date.now() / 1000) {
+  return Math.max(0, (record.live ? Math.floor(now) : record.end) - record.start);
+}
+
 export function roomIdFromUrl(value) {
   const url = new URL(value);
   if (url.hostname !== 'live.bilibili.com') return null;
