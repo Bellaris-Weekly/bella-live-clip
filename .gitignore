@@ -1,0 +1,16 @@
+.env
+.env.*
+__pycache__/
+node_modules/
+.local/
+.agents/
+.codex/
+.trellis/
+AGENTS.md
+*.mp4
+*.m4s
+*.ts
+
+.DS_Store
+bella-live-clip.user.js
+bella-live-clip.preview.user.js
