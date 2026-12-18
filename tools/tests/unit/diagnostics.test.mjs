@@ -8,6 +8,7 @@ function assertLogContract(raw) {
   const log = JSON.parse(raw);
   assert.deepEqual(Object.keys(log).sort(), ['context', 'event', 'id', 'level', 'message', 'source', 'version']);
   assert.match(log.id, /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/);
+  assert.equal(log.source, 'bella-live-clip');
   assert.match(log.source, /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/);
   assert.match(log.event, /^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$/);
   assert.ok(['info', 'warn', 'error'].includes(log.level));
@@ -15,6 +16,15 @@ function assertLogContract(raw) {
   assert.equal(typeof log.message, 'string');
   assert.ok(log.message.trim().length > 0 && log.message.length <= 16384);
   assert.ok(log.context && typeof log.context === 'object' && !Array.isArray(log.context));
+  assert.equal(log.context.operation, undefined, 'stateless trace stream must not emit legacy operation.id');
+  assert.equal(log.context.timeline, undefined, 'stateless trace stream must not buffer client timeline');
+  assert.equal(typeof log.context.clientAt, 'string');
+  if (log.context.trace !== undefined) {
+    assert.match(log.context.trace.id, /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/);
+    if (log.context.trace.seq !== undefined) {
+      assert.ok(Number.isInteger(log.context.trace.seq) && log.context.trace.seq >= 1);
+    }
+  }
 }
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
@@ -63,9 +73,21 @@ test('快照保留失败操作身份，白名单不带媒体/会话，敏感文�
   error.stack = 'Error at https://cdn.example.com/segment?token=stack-secret&cid=12#access_token=hash-secret&section=2';
   assert.equal(operation.fail(error), undefined);
   await settle();
-  assert.equal(requests.length, 2);
+  assert.equal(requests.length, 4);
+  const payloads = requests.map(item => JSON.parse(item.data));
+  assert.deepEqual(
+    payloads.map(item => item.event),
+    ['export_started', 'export_stage', 'export_stage', 'export_failed'],
+  );
+  assert.equal(new Set(payloads.map(item => item.id)).size, 4);
+  assert.equal(new Set(payloads.map(item => item.context.trace.id)).size, 1);
+  assert.deepEqual(
+    payloads.map(item => item.context.trace.seq),
+    [1, 2, 3, 4],
+  );
   const options = requests.at(-1),
-    payload = JSON.parse(options.data);
+    payload = payloads.at(-1);
+  assert.equal(payload.context.trace.status, 'failed');
   assert.equal(options.anonymous, true);
   assert.equal(options.timeout, 8000);
   assert.deepEqual(options.headers, {'Content-Type': 'application/json'});
@@ -84,7 +106,7 @@ test('快照保留失败操作身份，白名单不带媒体/会话，敏感文�
     payload.context.stack,
     'Error at https://cdn.example.com/segment?token=%5BREDACTED%5D&cid=12#access_token=%5BREDACTED%5D&section=2',
   );
-  assertLogContract(options.data);
+  for (const item of requests) assertLogContract(item.data);
 });
 
 test('失败重试使用相同事件与内容，永久拒绝不重试，重复fail不重复发送', async () => {
@@ -159,7 +181,7 @@ test('超长多字节和 JSON 转义错误仍满足实际 UTF8 限制', async ()
   }
 });
 
-test('正常导出持续上报实时等待，成功后终止心跳并保留同一任务身份', async () => {
+test('正常导出持续上报实时等待，成功后终止心跳并以无状态 Trace 事件流串联', async () => {
   const {createExportMetrics} = await import('../../../src/media/export-metrics.js');
   let time = 0;
   const timers = new Map();
@@ -200,17 +222,22 @@ test('正常导出持续上报实时等待，成功后终止心跳并保留同�
   job.fail(new Error('late'));
   await settle();
   const logs = requests.map(item => JSON.parse(item.data));
-  assert.equal(logs.at(-1).event, 'export_completed');
+  assert.deepEqual(
+    logs.map(item => item.event),
+    ['export_started', 'export_stage', 'export_progress', 'export_stalled', 'export_stage', 'export_completed'],
+  );
   assert.equal(logs.at(-1).context.throughput.realtime, 0.5);
   assert.equal(logs.at(-1).context.throughput.fps, 15);
   assert.equal(logs.at(-1).context.result.writtenBytes, 4096);
-  assert.equal(new Set(logs.map(item => item.context.operation.id)).size, 1);
-  assert.equal(new Set(logs.map(item => item.id)).size, 1);
+  assert.equal(logs.at(-1).context.trace.status, 'ok');
+  assert.equal(new Set(logs.map(item => item.context.trace.id)).size, 1);
+  assert.equal(new Set(logs.map(item => item.id)).size, logs.length);
   assert.deepEqual(
-    logs.map(item => item.context.operation.sequence),
-    [0, 1, 2, 3],
+    logs.map(item => item.context.trace.seq),
+    [1, 2, 3, 4, 5, 6],
   );
   assert.equal(timers.size, 0);
+  for (const item of requests) assertLogContract(item.data);
 });
 
 test('metrics use a numeric allowlist and cannot transmit URLs, emote text or credentials', async () => {
@@ -308,15 +335,17 @@ test('中断但保存了部分内容的整场下载记为 partial 警告并带�
   const partial = requests.map(item => JSON.parse(item.data)).find(item => item.event === 'recording_download_partial');
   assert.equal(partial.level, 'warn');
   assert.equal(partial.message, error.message);
+  assert.equal(partial.context.trace.status, 'partial');
   assert.equal(partial.context.error.status, 404);
   assert.equal(partial.context.result.files, 1);
 });
 
-test('timeline retains stage changes and heartbeat metrics, downsamples to 60 and fits the wire cap', async () => {
+test('stateless trace stream emits discrete stage and heartbeat events with monotonic seq and fits the wire cap', async () => {
   let time = 0,
     heartbeat;
   const {reporter, requests} = setup({
     now: () => time,
+    clock: () => new Date(time).toISOString(),
     every: fn => {
       heartbeat = fn;
     },
@@ -324,11 +353,11 @@ test('timeline retains stage changes and heartbeat metrics, downsamples to 60 an
   });
   const operation = reporter.begin('export');
   operation.observe({snapshot: () => ({elapsedMs: time, counters: {videoFrames: time / 10}})});
-  for (let i = 1; i <= 150; i++) {
+  for (let i = 1; i <= 20; i++) {
     time = i * 10000;
     operation.progress({
-      phase: i % 2 ? 'preparing' : 'processing',
-      progress: i / 150,
+      phase: i === 1 ? 'preparing' : 'processing',
+      progress: i / 20,
       bytes: i * 1024,
       videoFrames: i * 1000,
       processedSeconds: i * 10,
@@ -336,24 +365,31 @@ test('timeline retains stage changes and heartbeat metrics, downsamples to 60 an
     heartbeat();
     await settle();
   }
-  operation.finish({files: 1, mediaSeconds: 1500});
+  operation.finish({files: 1, mediaSeconds: 200});
   await settle();
   const logs = requests.map(request => JSON.parse(request.data));
+  assert.equal(logs[0].event, 'export_started');
   assert.equal(logs.at(-1).event, 'export_completed');
-  assert.ok(logs.every(log => log.context.timeline.length <= 60));
-  assert.ok(requests.every(request => Buffer.byteLength(request.data) <= 65536));
-  const timeline = logs.at(-1).context.timeline;
-  assert.equal(timeline[0].elapsedMs, 0);
-  assert.equal(timeline.at(-1).elapsedMs, time);
-  assert.equal(timeline.at(-1).fps, 100);
-  assert.equal(timeline.at(-1).bytes, 150 * 1024);
-  assert.equal(timeline.at(-1).fraction, 1);
-  assert.ok(timeline.some(point => point.stage === 'preparing'));
-  assert.ok(timeline.every((point, i) => i === 0 || point.elapsedMs >= timeline[i - 1].elapsedMs));
+  assert.equal(logs.at(-1).context.trace.status, 'ok');
+  assert.equal(new Set(logs.map(log => log.id)).size, logs.length);
+  assert.equal(new Set(logs.map(log => log.context.trace.id)).size, 1);
+  assert.deepEqual(
+    logs.map(log => log.context.trace.seq),
+    logs.map((_, index) => index + 1),
+  );
+  assert.ok(logs.every(log => log.context.timeline === undefined && log.context.operation === undefined));
+  assert.ok(
+    logs
+      .filter(log => log.event === 'export_stage')
+      .map(log => log.context.stage)
+      .join(',') === 'preparing,processing',
+  );
   assert.ok(
     logs.filter(log => log.event === 'export_progress').every(log => log.context.metrics.counters.videoFrames > 0),
   );
-  assert.equal(logs[0].context.timeline.length, 1, 'published snapshots do not mutate');
+  assert.equal(logs.at(-1).context.elapsedMs, time);
+  assert.equal(logs.at(-1).context.throughput.fps, 100);
+  for (const request of requests) assertLogContract(request.data);
 });
 
 test('问题反馈与功能建议立即发送，带页面上下文，可被日志服务接受，并如实返回结果', async () => {
@@ -449,32 +485,53 @@ for (const action of [
     const events = requests.map(item => JSON.parse(item.data));
     assert.deepEqual(
       events.map(event => event.event),
-      [`${action}_started`, `${action}_failed`],
+      [`${action}_started`, `${action}_stage`, `${action}_failed`],
     );
-    assert.equal(events[1].level, 'error');
-    assert.equal(events[1].context.record.key, 'record');
-    assert.equal(events[1].context.stage, 'loading');
-    assert.equal(events[1].context.error.status, 503);
+    assert.equal(new Set(events.map(event => event.id)).size, 3);
+    assert.equal(new Set(events.map(event => event.context.trace.id)).size, 1);
+    assert.deepEqual(
+      events.map(event => event.context.trace.seq),
+      [1, 2, 3],
+    );
+    assert.equal(events[2].level, 'error');
+    assert.equal(events[2].context.trace.status, 'failed');
+    assert.equal(events[2].context.record.key, 'record');
+    assert.equal(events[2].context.stage, 'loading');
+    assert.equal(events[2].context.error.status, 503);
   });
 }
 
-test('operations and one-off events carry bounded primitive facts', async () => {
+test('operations and one-off events carry bounded primitive facts and can share a trace', async () => {
   const {reporter, requests} = setup();
   const operation = reporter.begin('clip_submit', {facts: {template: '歌舞合集', target: 'append'}});
   operation.note({bvid: 'BV1xx411c7mD', nested: {no: 1}, ok: true});
+  reporter.event('clip_confirm', {trace: operation.trace, facts: {target: 'append'}}, '确认投稿');
   operation.finish();
   reporter.event('clip_confirm_blocked', {facts: {field: 'title'}, level: 'warn'}, '必填项为空');
   await settle();
   const events = requests.map(item => JSON.parse(item.data));
-  assert.deepEqual(events.at(-2).context.facts, {
+  assert.deepEqual(
+    events.map(item => item.event),
+    ['clip_submit_started', 'clip_confirm', 'clip_submit_completed', 'clip_confirm_blocked'],
+  );
+  assert.equal(events[1].context.trace.id, events[0].context.trace.id);
+  assert.equal(events[2].context.trace.id, events[0].context.trace.id);
+  assert.deepEqual(
+    events.slice(0, 3).map(item => item.context.trace.seq),
+    [1, 2, 3],
+  );
+  assert.equal(events[2].context.trace.status, 'ok');
+  assert.deepEqual(events[2].context.facts, {
     template: '歌舞合集',
     target: 'append',
     bvid: 'BV1xx411c7mD',
     ok: true,
   });
-  assert.equal(events.at(-1).event, 'clip_confirm_blocked');
-  assert.equal(events.at(-1).level, 'warn');
-  assert.deepEqual(events.at(-1).context.facts, {field: 'title'});
+  assert.equal(events[3].event, 'clip_confirm_blocked');
+  assert.equal(events[3].level, 'warn');
+  assert.equal(events[3].context.trace, undefined);
+  assert.deepEqual(events[3].context.facts, {field: 'title'});
+  for (const item of requests) assertLogContract(item.data);
 });
 
 for (const action of ['export', 'recording_download', 'danmaku_preview', 'danmaku_preview_resume']) {

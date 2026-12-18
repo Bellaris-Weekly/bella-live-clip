@@ -2,12 +2,47 @@ import {redactText} from '../shared/log-redaction.js';
 import {performanceLog} from '../shared/performance-log.js';
 import {gmFetch} from './gm-request.js';
 
-const idle = Object.freeze({stage() {}, progress() {}, observe() {}, note() {}, finish() {}, fail() {}});
+const SOURCE = 'bella-live-clip';
+const TRACE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const TRACE_STATUS = {
+  completed: 'ok',
+  stopped: 'ok',
+  canceled: 'canceled',
+  partial: 'partial',
+  failed: 'failed',
+};
+
+const idle = Object.freeze({trace: null, stage() {}, progress() {}, observe() {}, note() {}, finish() {}, fail() {}});
 function text(value, limit) {
   if (typeof value !== 'string') return undefined;
   return redactText(value.slice(0, 65536)).slice(0, limit);
 }
+const nonEmptyText = (value, limit, fallback) => {
+  const safe = text(value, limit);
+  return safe && safe.trim() ? safe : fallback;
+};
 const number = value => (typeof value === 'number' && Number.isFinite(value) ? value : undefined);
+
+function resolveTrace(value) {
+  if (!value) return undefined;
+  if (typeof value === 'object' && typeof value.next === 'function') return value.next();
+  if (typeof value === 'string') {
+    const traceId = text(value, 128);
+    return traceId && TRACE_ID_PATTERN.test(traceId) ? {id: traceId} : undefined;
+  }
+  if (typeof value === 'object') {
+    const traceId = text(value.id, 128);
+    if (!traceId || !TRACE_ID_PATTERN.test(traceId)) return undefined;
+    const seq = number(value.seq);
+    const status = text(value.status, 32);
+    return {
+      id: traceId,
+      ...(seq !== undefined ? {seq} : {}),
+      ...(status ? {status} : {}),
+    };
+  }
+  return undefined;
+}
 
 const fact = value =>
   typeof value === 'string' ? text(value, 256) : typeof value === 'boolean' ? value : number(value);
@@ -120,6 +155,7 @@ async function transfer(request, endpoint, body) {
 
 export function createDiagnosticReporter({
   endpoint = '',
+  source = SOURCE,
   request,
   version = '0.0.0',
   userAgent = '',
@@ -132,6 +168,7 @@ export function createDiagnosticReporter({
   cancelTimer = timer => clearInterval(timer),
   visibility = () => globalThis.document?.visibilityState ?? 'unknown',
 } = {}) {
+  const eventSource = text(source, 64) || SOURCE;
   let pending = 0,
     dropped = 0;
   const queue = [];
@@ -159,8 +196,8 @@ export function createDiagnosticReporter({
       dropped++;
       return;
     }
-    // A delayed heartbeat is superseded by a newer snapshot or a terminal event.
-    const obsolete = queue.findIndex(old => old.operation === item.operation && old.periodic);
+    // A delayed heartbeat is superseded by a newer snapshot or a terminal event for the same trace.
+    const obsolete = item.traceId ? queue.findIndex(old => old.traceId === item.traceId && old.periodic) : -1;
     if (obsolete >= 0) queue.splice(obsolete, 1);
     if (queue.length >= 32) {
       const expendable = queue.findIndex(old => old.periodic);
@@ -179,9 +216,10 @@ export function createDiagnosticReporter({
     // User-written feedback, sent at once rather than queued so the sheet can say whether it arrived.
     async feedback(kind, message, details = {}) {
       if (!endpoint || typeof request !== 'function' || !['issue', 'suggestion'].includes(kind)) return 'failed';
+      const trace = resolveTrace(details.trace);
       const body = JSON.stringify({
         id: id(),
-        source: 'bella-live-clip',
+        source: eventSource,
         event: `feedback_${kind}`,
         level: 'info',
         version,
@@ -189,6 +227,7 @@ export function createDiagnosticReporter({
         context: {
           ...snapshot(details),
           ...(details.record ? {} : {record: undefined}),
+          ...(trace ? {trace} : {}),
           user: text(details.user, 64),
           browser: text(userAgent, 512),
           clientAt: clock(),
@@ -197,83 +236,71 @@ export function createDiagnosticReporter({
       const status = await post(request, endpoint, body);
       return status >= 200 && status < 300 ? 'sent' : status === 429 ? 'rate_limited' : 'failed';
     },
-    // One user action or check that has no lifecycle (a click, a blocked form).
+    // One discrete user action or check; joins an active trace when details.trace is passed.
     event(action, details = {}, message = '') {
       if (!endpoint || typeof request !== 'function') return;
       try {
+        const trace = resolveTrace(details.trace);
         const body = JSON.stringify({
           id: id(),
-          source: 'bella-live-clip',
+          source: eventSource,
           event: text(action, 64),
-          level: details.level === 'warn' ? 'warn' : 'info',
+          level: details.level === 'error' ? 'error' : details.level === 'warn' ? 'warn' : 'info',
           version,
-          message: text(message, 1024) || '运行记录',
-          context: {...snapshot(details), browser: text(userAgent, 512), clientAt: clock()},
+          message: nonEmptyText(message, 1024, '运行记录'),
+          context: {
+            ...snapshot(details),
+            ...(trace ? {trace} : {}),
+            browser: text(userAgent, 512),
+            clientAt: clock(),
+          },
         });
-        if (new TextEncoder().encode(body).byteLength <= 65536) enqueue({body, operation: null, periodic: false});
+        if (new TextEncoder().encode(body).byteLength <= 65536)
+          enqueue({body, traceId: trace?.id ?? null, periodic: false});
       } catch {
         /* Logging never fails the operation. */
       }
     },
     begin(action, details = {}) {
       if (!endpoint || typeof request !== 'function') return idle;
-      const context = {...snapshot(details), stage: 'starting', timeline: []};
-      const operation = id(),
-        started = now(),
-        startedAt = clock(),
-        stageTimes = {};
-      const exporting = action === 'export' || action === 'recording_download';
+      const eventAction = text(action, 64) || 'operation';
+      const context = {...snapshot(details), stage: 'starting'};
+      const traceId = id(),
+        started = now();
+      const exporting = eventAction === 'export' || eventAction === 'recording_download';
       let finished = false,
         sequence = 0,
         timer,
         provider,
         latestMetrics;
-      let stageStarted = started,
-        lastAdvance = started,
+      let lastAdvance = started,
         lastProgress = started,
         signature;
       let nextHeartbeat = started + 10000;
-      function point(metrics = latestMetrics) {
-        const elapsedMs = Math.max(0, now() - started);
-        const videoFrames = number(metrics?.counters?.videoFrames ?? context.progress?.videoFrames);
-        context.timeline.push({
-          elapsedMs,
-          stage: context.stage,
-          fraction: number(context.progress?.fraction),
-          bytes: number(context.progress?.bytes ?? context.progress?.written),
-          videoFrames,
-          processedSeconds: number(context.progress?.processedSeconds),
-          fps:
-            metrics?.elapsedMs > 0 && videoFrames !== undefined ? videoFrames / (metrics.elapsedMs / 1000) : undefined,
-        });
-        // Keep the first point and recent detail; halve the older half at capacity.
-        if (context.timeline.length > 60) context.timeline = context.timeline.filter((_, i) => i >= 30 || i % 2 === 0);
-      }
+      const traceRef = {
+        id: traceId,
+        next(status) {
+          const seq = ++sequence;
+          return status ? {id: traceId, seq, status} : {id: traceId, seq};
+        },
+      };
       function stage(value) {
         const next = text(value, 64);
         if (finished || !next || next === context.stage) return;
-        const time = now();
-        stageTimes[context.stage] = (stageTimes[context.stage] ?? 0) + Math.max(0, time - stageStarted);
         context.stage = next;
-        stageStarted = time;
-        lastAdvance = time;
-        point(latestMetrics);
+        lastAdvance = now();
+        publish('stage', `阶段：${next}`);
       }
       function publish(outcome, message, error, periodic = false) {
         try {
           const time = now();
           const elapsedMs = Math.max(0, time - started);
-          const timings = {
-            ...stageTimes,
-            [context.stage]: (stageTimes[context.stage] ?? 0) + Math.max(0, time - stageStarted),
-          };
           let metrics = latestMetrics;
           try {
             metrics = provider?.snapshot() ?? metrics;
           } catch {
             /* Keep the last snapshot. */
           }
-          point(metrics);
           const performance = performanceLog(metrics);
           const processed = ['completed', 'stopped', 'partial'].includes(outcome)
             ? (context.result?.mediaSeconds ?? context.progress?.processedSeconds)
@@ -290,28 +317,21 @@ export function createDiagnosticReporter({
           };
           const heap = globalThis.performance?.memory;
           if (heap) runtime.jsHeapBytes = number(heap.usedJSHeapSize);
-          const suffix = outcome;
-          const currentSequence = sequence++;
           const payload = {
-            id: operation,
-            source: 'bella-live-clip',
-            event: `${action}_${suffix}`,
+            id: id(),
+            source: eventSource,
+            event: `${eventAction}_${outcome}`,
             level: outcome === 'failed' ? 'error' : ['stalled', 'partial'].includes(outcome) ? 'warn' : 'info',
             version,
-            message: text(message, 4096) || '运行记录',
+            message: nonEmptyText(message, 4096, '运行记录'),
             context: {
               ...context,
+              action: eventAction,
+              outcome,
+              trace: traceRef.next(TRACE_STATUS[outcome]),
+              clientAt: clock(),
+              elapsedMs,
               browser: text(userAgent, 512),
-              operation: {
-                id: operation,
-                action,
-                outcome,
-                sequence: currentSequence,
-                startedAt,
-                clientAt: clock(),
-                elapsedMs,
-              },
-              stageTimes: timings,
               runtime,
               metrics: performance,
               throughput:
@@ -333,10 +353,10 @@ export function createDiagnosticReporter({
           if (new TextEncoder().encode(body).byteLength > 65536) {
             payload.context.stack = undefined;
             payload.context.truncated = true;
-            payload.message = payload.message.slice(0, 1024);
+            payload.message = payload.message.slice(0, 1024).trim() || '运行记录';
             body = JSON.stringify(payload);
           }
-          if (new TextEncoder().encode(body).byteLength <= 65536) enqueue({body, operation, periodic});
+          if (new TextEncoder().encode(body).byteLength <= 65536) enqueue({body, traceId, periodic});
         } catch {
           /* No recursive diagnostics or user-facing logging errors. */
         }
@@ -358,6 +378,7 @@ export function createDiagnosticReporter({
         timer?.unref?.();
       }
       return {
+        trace: traceRef,
         stage,
         observe(metrics) {
           provider = metrics;

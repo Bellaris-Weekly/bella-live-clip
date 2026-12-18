@@ -87,8 +87,14 @@ export function createComposer({
       snapshot.mark?.id,
     ].join('|');
   // Everything the page shows, derived from the current submission and its job.
-  // Every step of a submission goes to the log: the lifecycle as one operation, errors as they happen.
-  const describeOwn = own => ({pageUrl: pageUrl(), record: own.record, selection: own.selection, mode: own.mode});
+  // Every step of a submission goes to the log: lifecycle and discrete events share one trace.
+  const describeOwn = own => ({
+    pageUrl: pageUrl(),
+    record: own.record,
+    selection: own.selection,
+    mode: own.mode,
+    ...(own.log?.trace ? {trace: own.log.trace} : {}),
+  });
   function track(own, state) {
     const seen = (own.seen ??= {});
     const failure = state?.error || own.setupError;

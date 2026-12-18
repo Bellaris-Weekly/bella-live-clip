@@ -1,5 +1,9 @@
 # 更新记录
 
+## 2.16.39
+
+- 将诊断日志切换为 bellaris-insights 标准无状态 Trace 事件流上报
+
 ## 2.16.38
 
 - 将诊断日志上报地址切换至 insights.bellaris.fans

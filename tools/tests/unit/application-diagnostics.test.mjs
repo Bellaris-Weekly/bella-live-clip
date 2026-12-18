@@ -1004,14 +1004,22 @@ test('successful exports include normal lifecycle logs and live performance aggr
   await f.app.open();
   await f.scenario.actions.download();
   await new Promise(resolve => setImmediate(resolve));
-  const events = f.events.filter(event => event.context.operation.action === 'export');
+  const events = f.events.filter(event => event.context.action === 'export');
   assert.deepEqual(
     events.map(event => event.event),
-    ['export_started', 'export_completed'],
+    ['export_started', 'export_stage', 'export_stage', 'export_stage', 'export_completed'],
   );
-  assert.equal(events[1].context.metrics.stages.render.count, 1);
-  assert.equal(events[1].context.metrics.counters.videoFrames, 60);
-  assert.equal(events[1].context.result.writtenBytes, 4096);
+  assert.equal(new Set(events.map(event => event.id)).size, events.length);
+  assert.equal(new Set(events.map(event => event.context.trace.id)).size, 1);
+  assert.deepEqual(
+    events.map(event => event.context.trace.seq),
+    [1, 2, 3, 4, 5],
+  );
+  const completed = events.at(-1);
+  assert.equal(completed.context.trace.status, 'ok');
+  assert.equal(completed.context.metrics.stages.render.count, 1);
+  assert.equal(completed.context.metrics.counters.videoFrames, 60);
+  assert.equal(completed.context.result.writtenBytes, 4096);
   assert.equal(f.failures.length, 0);
 });
 
