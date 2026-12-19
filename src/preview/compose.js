@@ -348,8 +348,11 @@ export function createComposer({
             own.stage = '正在选择上传线路';
             own.log.stage('line');
             render(own);
-            const line = await pickLine(me.lines || {}, transport, signal);
-            own.log.note({line});
+            const lineProbeFailures = [];
+            const line = await pickLine(me.lines || {}, transport, signal, {
+              onFailure: entry => lineProbeFailures.push(entry),
+            });
+            own.log.note({line, ...(line || !lineProbeFailures.length ? {} : {lineProbeFailures})});
             own.log.stage('uploading');
             return own.uploader.run(own.file, {
               mid: defaults.account_mid,
