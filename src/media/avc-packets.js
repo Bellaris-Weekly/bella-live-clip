@@ -1,10 +1,13 @@
 const PARAMETER_SET_TYPES = new Set([7, 8, 13]);
 const EXTENDED_AVCC_PROFILES = new Set([100, 110, 122, 144]);
 
+export const MAX_BOUNDARY_DURATION_OVERFLOW = 0.05;
+
 export class UnsupportedAvcError extends Error {
-  constructor(message) {
+  constructor(message, diagnostic) {
     super(message);
     this.name = 'UnsupportedAvcError';
+    if (diagnostic) this.diagnostic = diagnostic;
   }
 }
 

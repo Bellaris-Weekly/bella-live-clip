@@ -1,11 +1,12 @@
 import {EncodedAudioPacketSource, EncodedPacketSink, EncodedVideoPacketSource} from 'mediabunny';
 import {createMediaOutput} from './file-output.js';
 import {encodeVideoRange, readVideoEncodingSettings} from './encoding.js';
-import {createAvcNormalizer, UnsupportedAvcError} from './avc-packets.js';
+import {createAvcNormalizer, MAX_BOUNDARY_DURATION_OVERFLOW, UnsupportedAvcError} from './avc-packets.js';
 import {createAvcSplicer} from './avc-parameter-sets.js';
 import {createProgressGate} from '../shared/progress-gate.js';
 
 const verified = {verifyKeyPackets: true};
+const EPSILON = 1e-6;
 
 async function findIdrBefore(sink, normalizer, time, tick, signal) {
   let packet = await sink.getKeyPacket(time, verified);
@@ -30,8 +31,8 @@ async function findIdrAtOrAfter(sink, normalizer, initial, time, tick, signal) {
 export async function planVideoCut(track, {start, end, normalizer, signal}) {
   const sink = new EncodedPacketSink(track),
     tick = 1 / (await track.getTimeResolution());
-  const firstCandidate =
-    (await findIdrBefore(sink, normalizer, start, tick, signal)) ?? (await sink.getFirstKeyPacket(verified));
+  const idrBefore = await findIdrBefore(sink, normalizer, start, tick, signal);
+  const firstCandidate = idrBefore ?? (await sink.getFirstKeyPacket(verified));
   const first = await findIdrAtOrAfter(sink, normalizer, firstCandidate, start, tick, signal);
   const reachesEnd = end >= (await track.computeDuration()) - tick / 2;
   const last = reachesEnd ? undefined : await findIdrBefore(sink, normalizer, end, tick, signal);
@@ -39,8 +40,15 @@ export async function planVideoCut(track, {start, end, normalizer, signal}) {
   if (!first || first.timestamp >= end || (!reachesEnd && (!last || first.timestamp >= last.timestamp))) {
     return {headEnd: end, tailStart: end, first: null, last: null};
   }
+  let headEnd = Math.max(start, first.timestamp);
+  if (headEnd > start && !idrBefore) {
+    // An offset track start (e.g. first keyframe at 0.023s with start=0) leaves
+    // [start, first.timestamp) empty; skip head re-encoding instead of failing.
+    const trackFirst = await sink.getFirstPacket(verified);
+    if (trackFirst && trackFirst.timestamp >= first.timestamp - tick / 2) headEnd = start;
+  }
   return {
-    headEnd: Math.max(start, first.timestamp),
+    headEnd,
     tailStart: reachesEnd ? end : Math.min(end, last.timestamp),
     first,
     last,
@@ -68,7 +76,14 @@ async function* videoPackets(
       // A time interval need not contain a frame (offset track starts, gaps,
       // or sub-frame boundary rounding). Decode the complete selection before
       // deciding it is empty; a boundary seek alone cannot establish that.
-      if (boundary.next.done) throw new UnsupportedAvcError('边界区间没有独立可编码的画面');
+      if (boundary.next.done) {
+        throw new UnsupportedAvcError('边界区间没有独立可编码的画面', {
+          spliceFallbackPath: 'smart',
+          spliceBoundary: from === start ? 'head_empty' : 'tail_empty',
+          spliceRangeStart: from,
+          spliceRangeEnd: to,
+        });
+      }
       const value = boundary.next.value;
       boundary.normalizer = createAvcNormalizer(value.decoderConfig, value.packet);
       if (!boundary.normalizer.isIdr(value.packet)) throw new UnsupportedAvcError('边界编码没有生成独立关键帧');
@@ -98,14 +113,68 @@ async function* videoPackets(
     yield* encode(boundaries[0]);
     if (plan.first) {
       const sink = new EncodedPacketSink(track);
+      const lowerBound = Math.max(plan.headEnd, plan.first.timestamp);
+      const hasTailBoundary = Boolean(plan.last);
+      let clampedTailPacket = null;
       for await (const packet of sink.packets(plan.first, plan.last, verified)) {
         signal?.throwIfAborted();
-        if (packet.timestamp < plan.headEnd - 1e-6 || packet.timestamp + packet.duration > plan.tailStart + 1e-6) {
-          throw new UnsupportedAvcError('关键帧之间存在跨边界画面引用');
+        if (packet.timestamp < lowerBound - EPSILON) {
+          throw new UnsupportedAvcError('关键帧之间存在跨边界画面引用', {
+            spliceFallbackPath: 'smart',
+            spliceBoundary: 'head',
+            splicePacketTs: packet.timestamp,
+            splicePacketDuration: packet.duration,
+            spliceHeadEnd: lowerBound,
+            spliceUpperBound: plan.tailStart,
+          });
+        }
+        if (hasTailBoundary && packet.timestamp >= plan.tailStart - EPSILON) {
+          throw new UnsupportedAvcError('关键帧之间存在跨边界画面引用', {
+            spliceFallbackPath: 'smart',
+            spliceBoundary: 'tail_ts',
+            splicePacketTs: packet.timestamp,
+            splicePacketDuration: packet.duration,
+            spliceHeadEnd: lowerBound,
+            spliceUpperBound: plan.tailStart,
+          });
+        }
+        if (clampedTailPacket && packet.timestamp > clampedTailPacket.timestamp) {
+          throw new UnsupportedAvcError('关键帧之间存在跨边界画面引用', {
+            spliceFallbackPath: 'smart',
+            spliceBoundary: 'tail_duration',
+            splicePacketTs: clampedTailPacket.timestamp,
+            splicePacketDuration: clampedTailPacket.duration,
+            spliceHeadEnd: lowerBound,
+            spliceUpperBound: plan.tailStart,
+            spliceOverflowMs:
+              Math.round((clampedTailPacket.timestamp + clampedTailPacket.duration - plan.tailStart) * 1e6) / 1e3,
+            spliceIsLastPts: false,
+          });
+        }
+        let duration = packet.duration;
+        const overflow = packet.timestamp + packet.duration - plan.tailStart;
+        if (hasTailBoundary && overflow > EPSILON) {
+          // Fragmented MP4 (DASH) computes durations per moof, so the last
+          // presentation-order frame before `plan.last` keeps its nominal trun
+          // duration and may overshoot `plan.tailStart` by 1 timescale tick.
+          if (clampedTailPacket || overflow > MAX_BOUNDARY_DURATION_OVERFLOW) {
+            throw new UnsupportedAvcError('关键帧之间存在跨边界画面引用', {
+              spliceFallbackPath: 'smart',
+              spliceBoundary: 'tail_duration',
+              splicePacketTs: packet.timestamp,
+              splicePacketDuration: packet.duration,
+              spliceHeadEnd: lowerBound,
+              spliceUpperBound: plan.tailStart,
+              spliceOverflowMs: Math.round(overflow * 1e6) / 1e3,
+              spliceIsLastPts: !clampedTailPacket,
+            });
+          }
+          clampedTailPacket = packet;
+          duration = Math.max(0, plan.tailStart - packet.timestamp);
         }
         stats.copiedFrames++;
         yield {
-          packet: normalizer.normalize(packet).clone({timestamp: packet.timestamp - start}),
+          packet: normalizer.normalize(packet).clone({timestamp: packet.timestamp - start, duration}),
           decoderConfig: splicer.decoderConfig,
         };
       }
@@ -375,7 +444,7 @@ export async function trimPreciseTracks(
   } catch (error) {
     if (signal?.aborted) throw signal.reason;
     if (!(error instanceof UnsupportedAvcError)) throw error;
-    onDiagnostic?.({spliceFallbackReason: error.message});
+    onDiagnostic?.({spliceFallbackReason: error.message, ...error.diagnostic});
     onProgress(0, {strategy: 'full', message: '当前素材无法安全拼接，已改为按原码率整段编码'});
     return encodeSelection(tracks, {start, end, signal, onProgress, onProcessingStart, fileHandle, metrics});
   }

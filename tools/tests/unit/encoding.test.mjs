@@ -313,9 +313,17 @@ test('编码失败保留原始错误，并关闭当帧、解码流和编码器',
 });
 
 for (const firstTimestamp of [0.1, 1.7])
-  test(`精确导出遇到首帧前空区间时回退整段编码，保留 ${firstTimestamp} 秒画面偏移`, async t => {
-    const {Input, BufferSource, MP4, BufferTarget, Mp4OutputFormat, EncodedVideoPacketSource, EncodedPacket} =
-      await import('mediabunny');
+  test(`精确导出遇到首帧前空区间时跳过空头部直接无损拼接，保留 ${firstTimestamp} 秒画面偏移`, async t => {
+    const {
+      Input,
+      BufferSource,
+      MP4,
+      BufferTarget,
+      Mp4OutputFormat,
+      EncodedVideoPacketSource,
+      EncodedPacket,
+      EncodedPacketSink,
+    } = await import('mediabunny');
     const {trimPrecise} = await import('../../../src/media/smart-trim.js');
     const native = webCodecs(t),
       source = new EncodedVideoPacketSource('avc');
@@ -336,7 +344,7 @@ for (const firstTimestamp of [0.1, 1.7])
       return (async function* () {
         for (let i = 0; i < 4; i++) {
           const timestamp = firstTimestamp + i * 0.1;
-          if (timestamp >= end) break;
+          if (timestamp + 0.1 <= start || timestamp >= end) continue;
           const sample = new VideoSample(new Uint8Array(16 * 16 * 4), {
             format: 'RGBA',
             codedWidth: 16,
@@ -358,29 +366,105 @@ for (const firstTimestamp of [0.1, 1.7])
         onProgress: (progress, detail) => events.push({progress, ...detail}),
       });
       assert.ok((fileHandle ? result.bytes : result.size) > 0);
-      assert.equal(events.at(-1).strategy, 'full');
+      assert.equal(events.at(-1).strategy, 'smart');
+      assert.equal(events.at(-1).copiedFrames, 3);
+      assert.equal(events.at(-1).encodedFrames, 1);
       if (fileHandle) {
-        assert.equal(fileHandle.stats.opened, 2);
-        assert.equal(fileHandle.stats.aborted, 1);
+        assert.equal(fileHandle.stats.opened, 1);
+        assert.equal(fileHandle.stats.aborted, 0);
         assert.equal(fileHandle.stats.closed, 1);
       }
-      assert.ok(events.some(e => e.message?.includes('整段编码')));
-      assert.deepEqual(
-        ranges,
-        [
-          [0, firstTimestamp],
-          [0, firstTimestamp + 0.35],
-        ],
-        '空边界之后从完整选区重新解码',
-      );
-      assert.equal(native.frames.length, 4);
-      assert.equal(native.frames[0].timestamp, Math.trunc(firstTimestamp * 1e6));
+      assert.equal(ranges.length, 1, '跳过空头部，仅编码尾端边界');
+      assert.ok(Math.abs(ranges[0][0] - (firstTimestamp + 0.3)) < 1e-4);
+      assert.ok(Math.abs(ranges[0][1] - (firstTimestamp + 0.35)) < 1e-4);
+      assert.equal(native.frames.length, 1);
       assert.ok(native.frames.every(frame => frame.closed));
       for (const sample of samples) assert.throws(() => sample.toVideoFrame(), /closed/);
+      const bytes = fileHandle
+        ? new Uint8Array(await (await fileHandle.getFile()).arrayBuffer())
+        : new Uint8Array(await result.arrayBuffer());
+      const actual = new Input({source: new BufferSource(bytes), formats: [MP4]});
+      try {
+        const track = await actual.getPrimaryVideoTrack();
+        const firstPacket = await new EncodedPacketSink(track).getFirstPacket();
+        assert.ok(Math.abs(firstPacket.timestamp - firstTimestamp) < 0.001);
+      } finally {
+        actual.dispose();
+      }
     } finally {
       input.dispose();
     }
   });
+
+test('精确导出遇到轨道内部空边界区间时回退整段编码并重开输出文件', async t => {
+  const {Input, BufferSource, MP4, BufferTarget, Mp4OutputFormat, EncodedVideoPacketSource, EncodedPacket} =
+    await import('mediabunny');
+  const {trimPrecise} = await import('../../../src/media/smart-trim.js');
+  const native = webCodecs(t),
+    source = new EncodedVideoPacketSource('avc');
+  const original = new Output({format: new Mp4OutputFormat({fastStart: false}), target: new BufferTarget()});
+  original.addVideoTrack(source);
+  await original.start();
+  // Leave a gap between 0.1s and 0.5s so selecting [0.2, 0.85] has an empty head boundary [0.2, 0.5).
+  for (const ts of [0, 0.5, 0.6, 0.7, 0.8])
+    await source.add(new EncodedPacket(frameBytes, 'key', ts, 0.1), {decoderConfig});
+  source.close();
+  await original.finalize();
+  const input = new Input({source: new BufferSource(original.target.buffer), formats: [MP4]}),
+    ranges = [],
+    samples = [],
+    events = [],
+    diagnostics = [];
+  t.mock.method(InputVideoTrack.prototype, 'canDecode', async () => true);
+  t.mock.method(VideoSampleSink.prototype, 'samples', function (start, end) {
+    ranges.push([start, end]);
+    return (async function* () {
+      for (const timestamp of [0, 0.5, 0.6, 0.7, 0.8]) {
+        if (timestamp + 0.1 <= start || timestamp >= end) continue;
+        const sample = new VideoSample(new Uint8Array(16 * 16 * 4), {
+          format: 'RGBA',
+          codedWidth: 16,
+          codedHeight: 16,
+          timestamp,
+          duration: 0.1,
+        });
+        samples.push(sample);
+        yield sample;
+      }
+    })();
+  });
+  try {
+    const fileHandle = memoryFile();
+    const result = await trimPrecise(input, {
+      fileHandle,
+      start: 0.2,
+      end: 0.85,
+      onDiagnostic: detail => diagnostics.push(detail),
+      onProgress: (progress, detail) => events.push({progress, ...detail}),
+    });
+    assert.ok(result.bytes > 0);
+    assert.equal(events.at(-1).strategy, 'full');
+    assert.equal(fileHandle.stats.opened, 2);
+    assert.equal(fileHandle.stats.aborted, 1);
+    assert.equal(fileHandle.stats.closed, 1);
+    assert.equal(diagnostics.length, 1);
+    assert.equal(diagnostics[0].spliceFallbackReason, '边界区间没有独立可编码的画面');
+    assert.equal(diagnostics[0].spliceBoundary, 'head_empty');
+    assert.deepEqual(
+      ranges,
+      [
+        [0.2, 0.5],
+        [0.2, 0.85],
+      ],
+      '空边界之后从完整选区重新解码',
+    );
+    assert.equal(native.frames.length, 4);
+    assert.ok(native.frames.every(frame => frame.closed));
+    for (const sample of samples) assert.throws(() => sample.toVideoFrame(), /closed/);
+  } finally {
+    input.dispose();
+  }
+});
 
 test('精确模式整段回退仍没有解码画面时不能交付空视频', async t => {
   const {trimPrecise} = await import('../../../src/media/smart-trim.js');

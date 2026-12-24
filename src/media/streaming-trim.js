@@ -10,7 +10,7 @@ import {
   Mp4OutputFormat,
   Output,
 } from 'mediabunny';
-import {createAvcNormalizer, sameBytes, UnsupportedAvcError} from './avc-packets.js';
+import {createAvcNormalizer, MAX_BOUNDARY_DURATION_OVERFLOW, sameBytes, UnsupportedAvcError} from './avc-packets.js';
 import {createAvcSplicer} from './avc-parameter-sets.js';
 import {encodeVideoRange, readVideoEncodingSettings} from './encoding.js';
 import {createMediaOutput} from './file-output.js';
@@ -351,7 +351,6 @@ export async function exportStreamingTrim(
     let startedOutput = false;
     let headVideoPackets = [];
     let pendingGop = [];
-    let pendingGopStart = null;
     const audioQueues = new Map();
     const audioPreroll = new Map();
     const shouldReport = createProgressGate();
@@ -447,29 +446,72 @@ export async function exportStreamingTrim(
       }
     };
 
-    const flushMiddleGop = async (gopPackets, gopStart, gopEnd, {hasNextGop = true} = {}) => {
-      for (const raw of gopPackets) {
-        signal?.throwIfAborted();
-        if (
-          raw.timestamp < headEnd - EPSILON ||
-          (hasNextGop ? raw.timestamp >= gopEnd - EPSILON : raw.timestamp > gopEnd + EPSILON)
-        ) {
-          throw new UnsupportedAvcError('关键帧之间存在跨边界画面引用');
+    const flushMiddleGop = async (gopPackets, nextGopStart, progressEnd = nextGopStart) => {
+      let lastPtsIndex = -1;
+      if (nextGopStart !== null) {
+        let maxPts = -Infinity;
+        for (let index = 0; index < gopPackets.length; index++) {
+          if (gopPackets[index].timestamp >= maxPts) {
+            maxPts = gopPackets[index].timestamp;
+            lastPtsIndex = index;
+          }
         }
-        // Per-segment demuxing cannot see the next segment's first IDR, so the
-        // last frame of a segment inherits an estimated duration that may exceed
-        // the actual gap to `gopEnd` by ~1ms on 1000Hz/60fps streams. Clamp only
-        // that trailing duration instead of misclassifying it as an open GOP.
-        const duration =
-          raw.timestamp + raw.duration > gopEnd ? recordingTime(Math.max(0, gopEnd - raw.timestamp)) : raw.duration;
+      }
+      for (let index = 0; index < gopPackets.length; index++) {
+        const raw = gopPackets[index];
+        signal?.throwIfAborted();
+        if (raw.timestamp < headEnd - EPSILON) {
+          throw new UnsupportedAvcError('关键帧之间存在跨边界画面引用', {
+            spliceFallbackPath: 'streaming',
+            spliceBoundary: 'head',
+            splicePacketTs: raw.timestamp,
+            splicePacketDuration: raw.duration,
+            spliceHeadEnd: headEnd,
+            spliceUpperBound: nextGopStart ?? progressEnd,
+          });
+        }
+        let duration = raw.duration;
+        if (nextGopStart !== null) {
+          if (raw.timestamp >= nextGopStart - EPSILON) {
+            throw new UnsupportedAvcError('关键帧之间存在跨边界画面引用', {
+              spliceFallbackPath: 'streaming',
+              spliceBoundary: 'tail_ts',
+              splicePacketTs: raw.timestamp,
+              splicePacketDuration: raw.duration,
+              spliceHeadEnd: headEnd,
+              spliceUpperBound: nextGopStart,
+            });
+          }
+          // Per-segment demuxing cannot see the next segment's first IDR, so
+          // the GOP's last presentation-order frame keeps an estimated/nominal
+          // duration that may overshoot `nextGopStart` by ~1ms on 1000Hz/60fps
+          // streams. Clamp only that final presentation frame within a bounded
+          // margin; reject any other overflow as a real boundary violation.
+          const overflow = raw.timestamp + raw.duration - nextGopStart;
+          if (overflow > EPSILON) {
+            if (index !== lastPtsIndex || overflow > MAX_BOUNDARY_DURATION_OVERFLOW) {
+              throw new UnsupportedAvcError('关键帧之间存在跨边界画面引用', {
+                spliceFallbackPath: 'streaming',
+                spliceBoundary: 'tail_duration',
+                splicePacketTs: raw.timestamp,
+                splicePacketDuration: raw.duration,
+                spliceHeadEnd: headEnd,
+                spliceUpperBound: nextGopStart,
+                spliceOverflowMs: Math.round(overflow * 1e6) / 1e3,
+                spliceIsLastPts: index === lastPtsIndex,
+              });
+            }
+            duration = recordingTime(Math.max(0, nextGopStart - raw.timestamp));
+          }
+        }
         const normalized = sourceNormalizer
           .normalize(raw)
           .clone({timestamp: recordingTime(raw.timestamp - start), duration});
         stats.copiedFrames++;
         await writePacket(videoSource, normalized, outputVideoConfig, true);
       }
-      await flushAudioUpTo(gopEnd);
-      emitProgress((gopEnd - start) / totalWeight);
+      await flushAudioUpTo(progressEnd);
+      emitProgress((progressEnd - start) / totalWeight);
     };
 
     try {
@@ -613,7 +655,6 @@ export async function exportStreamingTrim(
               await startOutputSession(headEncoded, '仅编码头尾，中间保留原画');
               headVideoPackets = [];
               pendingGop = [packet];
-              pendingGopStart = packet.timestamp;
               continue;
             }
             headVideoPackets.push(packet);
@@ -624,9 +665,8 @@ export async function exportStreamingTrim(
           // completed closed GOPs strictly before the tail segment window.
           sourceNormalizer.normalize(packet);
           if (isIdr && pendingGop.length && item.index < lastIndex) {
-            await flushMiddleGop(pendingGop, pendingGopStart, packet.timestamp);
+            await flushMiddleGop(pendingGop, packet.timestamp);
             pendingGop = [packet];
-            pendingGopStart = packet.timestamp;
           } else {
             pendingGop.push(packet);
           }
@@ -676,11 +716,11 @@ export async function exportStreamingTrim(
         const nextGop = tailGops[i + 1];
         const gopMaxEnd = gop.packets.reduce((max, p) => Math.max(max, p.timestamp + p.duration), gop.start);
         if (nextGop && nextGop.start <= end + EPSILON) {
-          await flushMiddleGop(gop.packets, gop.start, nextGop.start);
+          await flushMiddleGop(gop.packets, nextGop.start);
           continue;
         }
         if (reachesEnd || (!nextGop && gopMaxEnd <= end + EPSILON)) {
-          await flushMiddleGop(gop.packets, gop.start, Math.max(gopMaxEnd, end), {hasNextGop: false});
+          await flushMiddleGop(gop.packets, null, Math.max(gopMaxEnd, end));
           continue;
         }
         // This final GOP straddles `end` and needs frame-exact tail re-encoding.
@@ -740,7 +780,7 @@ export async function exportStreamingTrim(
   } catch (error) {
     if (signal?.aborted) throw signal.reason;
     if (!(error instanceof UnsupportedAvcError)) throw mediaStorageError(error);
-    onDiagnostic?.({spliceFallbackReason: error.message});
+    onDiagnostic?.({spliceFallbackReason: error.message, ...error.diagnostic});
     onProgress(0, {strategy: 'full', message: '当前素材无法安全拼接，已改为按原码率整段编码'});
     const dest = await openDestination();
     try {
