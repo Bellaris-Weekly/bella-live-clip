@@ -244,6 +244,32 @@ test('长选区边处理边出包，并通过编码器背压约束读入，不�
   assert.ok(native.frames.every(frame => frame.closed));
 });
 
+test('慢速硬件编码器保持深队列，帧按提交顺序出包且全部释放', async t => {
+  // Emulates an encoder that only makes progress in batches, like the AMD iGPU at 1440p.
+  const native = webCodecs(t, {
+    hold: true,
+    onEncode(encoder) {
+      encoder.timer ??= setTimeout(() => {
+        encoder.timer = null;
+        encoder.drain();
+      }, 1);
+    },
+  });
+  sampleStream(
+    t,
+    Array.from({length: 90}, (_, i) => [i / 30, 1 / 30]),
+  );
+  const packets = [];
+  for await (const value of encodeVideoRange(track().video, {start: 0, end: 3})) packets.push(value);
+  assert.equal(packets.length, 90);
+  packets.forEach(({packet}, i) => assert.ok(Math.abs(packet.timestamp - i / 30) < 1e-9, `第 ${i} 帧顺序错乱`));
+  const [encoder] = native.encoders;
+  assert.ok(encoder.maxQueue > 4, `编码队列只到 ${encoder.maxQueue}`);
+  assert.ok(encoder.maxQueue <= 16, `编码队列无界增长到 ${encoder.maxQueue}`);
+  assert.ok(native.frames.every(frame => frame.closed));
+  assert.equal(encoder.state, 'closed');
+});
+
 test('取消卡在背压中的编码立即退出并释放资源，下一次导出仍可成功', async t => {
   const controller = new AbortController(),
     reason = new Error('用户取消');

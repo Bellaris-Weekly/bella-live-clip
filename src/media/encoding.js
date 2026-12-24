@@ -11,6 +11,10 @@ import {createAbortableWait} from '../shared/abortable-wait.js';
 
 // Estimate from a prefix so preparing an encoder never scans the entire recording.
 const VIDEO_STATS_PACKETS = 120;
+// Mediabunny 1.56.1 stops each add() once four frames are queued. Some hardware encoders
+// (AMD iGPU on Windows at 1440p: 54 -> 69 fps) only reach full throughput with a deeper
+// queue, so keep several add() calls in flight; Apple and 1080p devices were unaffected.
+const ENCODER_ADDS_IN_FLIGHT = 12;
 
 async function supportsConfig(config, signal) {
   signal?.throwIfAborted();
@@ -100,7 +104,11 @@ export async function* encodeVideoRange(track, {start, end, origin = 0, settings
   settings ??= await readVideoEncodingSettings(track, {signal, metrics});
   signal?.throwIfAborted();
   const packets = [];
-  let decoderConfig, canceling, pending;
+  let decoderConfig, canceling;
+  // Once the encoder exists, add() hands the frame to VideoEncoder.encode() synchronously
+  // before its first await, so overlapping calls keep submission order.
+  const inFlight = new Set();
+  const settled = () => Promise.race(inFlight);
   // A streaming discard target avoids retaining a second movie or a whole-file sample table.
   const output = new Output({format: new MpegTsOutputFormat(), target: new NullTarget()});
   const source = new VideoSampleSource({
@@ -127,7 +135,8 @@ export async function* encodeVideoRange(track, {start, end, origin = 0, settings
   signal?.addEventListener('abort', cancel, {once: true});
   try {
     await output.start();
-    let first = true;
+    let first = true,
+      encoderReady = false;
     while (true) {
       const finishRead = metrics?.start('sampleWait');
       let next;
@@ -169,32 +178,40 @@ export async function* encodeVideoRange(track, {start, end, origin = 0, settings
         const frame = rendered ?? sample;
         frame.setTimestamp(clippedStart - origin);
         frame.setDuration(clippedEnd - clippedStart);
-        // VideoSample(canvas) constructs a VideoFrame snapshot in Mediabunny 1.56.1.
-        // Render one frame ahead on the same canvas, but never overlap add() calls.
-        await pending;
+        // VideoSample(canvas) constructs a VideoFrame snapshot in Mediabunny 1.56.1, so
+        // rendering the next frame on the same canvas cannot alter queued frames.
+        // encodeSubmit is the time the frame loop waits for room in the encoder.
+        const finishEncode = metrics?.start('encodeSubmit');
+        try {
+          // The first add() configures the encoder; later calls must not race it.
+          while (inFlight.size >= (encoderReady ? ENCODER_ADDS_IN_FLIGHT : 1)) await settled();
+        } finally {
+          finishEncode?.();
+        }
         while (packets.length) {
           signal?.throwIfAborted();
           yield packets.shift();
         }
         signal?.throwIfAborted();
-        const finishEncode = metrics?.start('encodeSubmit');
-        pending = (async () => {
+        const adding = (async () => {
           try {
             await waits.wait(source.add(frame, first ? {keyFrame: true} : undefined));
+            encoderReady = true;
           } finally {
-            finishEncode?.();
             close();
           }
         })();
         submitted = true;
+        const tracked = adding.finally(() => inFlight.delete(tracked));
+        inFlight.add(tracked);
         // Wake a blocked decoder read if encoding fails during the overlap.
-        void pending.catch(stop);
+        void tracked.catch(stop);
         first = false;
       } finally {
         if (!submitted) close();
       }
     }
-    await pending;
+    await Promise.all(inFlight);
     while (packets.length) {
       signal?.throwIfAborted();
       yield packets.shift();
@@ -220,7 +237,7 @@ export async function* encodeVideoRange(track, {start, end, origin = 0, settings
       stop(new DOMException('编码已停止。', 'AbortError'));
     await samples.return();
     if (canceling) await canceling;
-    await pending?.catch(() => {});
+    await Promise.allSettled(inFlight);
     packets.length = 0;
   }
 }
