@@ -825,3 +825,90 @@ test('写入流已出错时，取消输出不会用二次错误替换原因', as
   assert.equal(aborted, 1);
   assert.ok(failure.suppressed?.every(error => error instanceof TypeError));
 });
+
+for (const kind of ['ts', 'map']) {
+  test(`流式拼接遇到 60fps 1000Hz 分片末帧 1ms 时长估算偏差时，裁剪时长而不回退整段重编码（${kind}）`, async () => {
+    // 59 frames per segment at 1000Hz 60fps: frame 57->58 is 17ms so the trailing
+    // frame inherits a 17ms estimated duration (967+17=984ms), while the next
+    // segment's IDR starts 16ms later at 983ms.
+    const framesPerSegment = 59;
+    const segmentCount = 4;
+    const files = new Map(),
+      segments = [];
+    let frameIndex = 0;
+    const frameTime = index => Math.round((index * 1000) / 60) / 1000;
+    for (let s = 0; s < segmentCount; s++) {
+      const startIdx = frameIndex;
+      const endIdx = frameIndex + framesPerSegment;
+      frameIndex = endIdx;
+      const segStart = frameTime(startIdx);
+      const segEnd = frameTime(endIdx);
+      const output = new Output({
+        format: kind === 'ts' ? new MpegTsOutputFormat() : new Mp4OutputFormat({fastStart: 'fragmented'}),
+        target: new BufferTarget(),
+      });
+      const video = new EncodedVideoPacketSource('avc'),
+        audio = new EncodedAudioPacketSource('aac');
+      output.addVideoTrack(video);
+      output.addAudioTrack(audio);
+      await output.start();
+      await Promise.all([
+        (async () => {
+          const deltaFrame = new Uint8Array([0, 0, 0, 2, 0x41, 0x88]);
+          for (let i = startIdx; i < endIdx; i++) {
+            const t = frameTime(i);
+            const dur = i + 1 < endIdx ? frameTime(i + 1) - t : frameTime(i) - frameTime(i - 1);
+            const key = i === startIdx;
+            await video.add(new EncodedPacket(key ? videoFrame : deltaFrame, key ? 'key' : 'delta', t, dur), {
+              decoderConfig: videoConfig,
+            });
+          }
+          video.close();
+        })(),
+        (async () => {
+          const audioStep = 1024 / 48000;
+          const firstAudio = Math.ceil(segStart / audioStep);
+          const lastAudio = Math.ceil(segEnd / audioStep);
+          for (let i = firstAudio; i < lastAudio; i++) {
+            await audio.add(new EncodedPacket(audioFrame, 'key', i * audioStep, audioStep), {
+              decoderConfig: audioConfig,
+            });
+          }
+          audio.close();
+        })(),
+      ]);
+      await output.finalize();
+      const data = new Uint8Array(output.target.buffer);
+      segments.push({url: `part${s}`, duration: segEnd - segStart});
+      if (kind === 'map') {
+        const [map, media] = split(data);
+        files.set('map', map);
+        files.set(`part${s}`, media);
+      } else {
+        files.set(`part${s}`, data);
+      }
+    }
+    const starts = [];
+    const api = {
+      groups: [{start: 0, streamEnd: frameTime(frameIndex), segments, map: kind === 'map' ? {url: 'map'} : null}],
+      async request(url, {signal}) {
+        starts.push(url);
+        signal?.throwIfAborted();
+        const data = files.get(url);
+        return {data: data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength)};
+      },
+    };
+    const diagnostics = [];
+    const outputs = await exportSelection(
+      api,
+      {start: 0},
+      api.groups,
+      {start: 0, end: frameTime(frameIndex)},
+      {onDiagnostic: detail => diagnostics.push(detail)},
+    );
+    assert.deepEqual(diagnostics, [], '分片末尾估算时长超出 1ms 不应触发跨边界回退重编码');
+    assert.equal(starts.length, new Set(starts).size, '不应回退并重新下载分片');
+    const result = await inspect(outputs[0].blob);
+    assert.equal(result.counts.video, framesPerSegment * segmentCount);
+  });
+}

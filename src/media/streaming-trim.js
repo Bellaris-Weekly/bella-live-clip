@@ -447,13 +447,24 @@ export async function exportStreamingTrim(
       }
     };
 
-    const flushMiddleGop = async (gopPackets, gopStart, gopEnd) => {
+    const flushMiddleGop = async (gopPackets, gopStart, gopEnd, {hasNextGop = true} = {}) => {
       for (const raw of gopPackets) {
         signal?.throwIfAborted();
-        if (raw.timestamp < headEnd - EPSILON || raw.timestamp + raw.duration > gopEnd + EPSILON) {
+        if (
+          raw.timestamp < headEnd - EPSILON ||
+          (hasNextGop ? raw.timestamp >= gopEnd - EPSILON : raw.timestamp > gopEnd + EPSILON)
+        ) {
           throw new UnsupportedAvcError('关键帧之间存在跨边界画面引用');
         }
-        const normalized = sourceNormalizer.normalize(raw).clone({timestamp: recordingTime(raw.timestamp - start)});
+        // Per-segment demuxing cannot see the next segment's first IDR, so the
+        // last frame of a segment inherits an estimated duration that may exceed
+        // the actual gap to `gopEnd` by ~1ms on 1000Hz/60fps streams. Clamp only
+        // that trailing duration instead of misclassifying it as an open GOP.
+        const duration =
+          raw.timestamp + raw.duration > gopEnd ? recordingTime(Math.max(0, gopEnd - raw.timestamp)) : raw.duration;
+        const normalized = sourceNormalizer
+          .normalize(raw)
+          .clone({timestamp: recordingTime(raw.timestamp - start), duration});
         stats.copiedFrames++;
         await writePacket(videoSource, normalized, outputVideoConfig, true);
       }
@@ -669,7 +680,7 @@ export async function exportStreamingTrim(
           continue;
         }
         if (reachesEnd || (!nextGop && gopMaxEnd <= end + EPSILON)) {
-          await flushMiddleGop(gop.packets, gop.start, Math.max(gopMaxEnd, end));
+          await flushMiddleGop(gop.packets, gop.start, Math.max(gopMaxEnd, end), {hasNextGop: false});
           continue;
         }
         // This final GOP straddles `end` and needs frame-exact tail re-encoding.
