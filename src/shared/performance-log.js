@@ -62,6 +62,7 @@ export const METRIC_COUNTERS = new Set([
   'overlayReuses',
   'spriteRasters',
   'spriteHits',
+  'encodeChunks',
 ]);
 export const METRIC_GAUGES = new Set([
   'archiveLagMs',
@@ -76,6 +77,11 @@ export const METRIC_GAUGES = new Set([
   'waitingComments',
   'droppedSuperChats',
   'spriteBytes',
+  'encodeWorkers',
+  'chunkQueueBytes',
+  'encodeFps1',
+  'encodeFps2',
+  'encodeFps3',
 ]);
 const finite = value =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.round(value * 10) / 10 : undefined;

@@ -11,7 +11,7 @@ export class UnsupportedAvcError extends Error {
   }
 }
 
-function bytesOf(value) {
+export function bytesOf(value) {
   return ArrayBuffer.isView(value)
     ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
     : new Uint8Array(value);

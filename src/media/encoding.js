@@ -100,7 +100,11 @@ export async function readVideoEncodingSettings(track, {signal, metrics} = {}) {
   }
 }
 
-export async function* encodeVideoRange(track, {start, end, origin = 0, settings, signal, compositor, metrics}) {
+// `samples` replaces decoding `track` when the caller already decodes the frames.
+export async function* encodeVideoRange(
+  track,
+  {start, end, origin = 0, settings, signal, compositor, metrics, samples: decoded},
+) {
   settings ??= await readVideoEncodingSettings(track, {signal, metrics});
   signal?.throwIfAborted();
   const packets = [];
@@ -123,7 +127,7 @@ export async function* encodeVideoRange(track, {start, end, origin = 0, settings
   });
   output.addVideoTrack(source);
   const endTime = typeof end === 'function' ? end : () => end;
-  const samples = new VideoSampleSink(track).samples(start, typeof end === 'function' ? Infinity : end);
+  const samples = decoded ?? new VideoSampleSink(track).samples(start, typeof end === 'function' ? Infinity : end);
   const waits = createAbortableWait();
   const stop = reason => {
     waits.abort(reason);

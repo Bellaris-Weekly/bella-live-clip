@@ -1,6 +1,7 @@
 import {EncodedAudioPacketSource, EncodedPacketSink, EncodedVideoPacketSource} from 'mediabunny';
 import {createMediaOutput} from './file-output.js';
 import {encodeVideoRange, readVideoEncodingSettings} from './encoding.js';
+import {createEncodeWorkerCache, ENCODE_CHUNK_SECONDS, encodeVideoRangeChunked} from './parallel-encoding.js';
 import {createAvcNormalizer, MAX_BOUNDARY_DURATION_OVERFLOW, UnsupportedAvcError} from './avc-packets.js';
 import {createAvcSplicer} from './avc-parameter-sets.js';
 import {createProgressGate} from '../shared/progress-gate.js';
@@ -221,7 +222,19 @@ async function trackMetadata(track) {
 async function muxAvcAacSession(
   videoTrack,
   audioTracks,
-  {fileHandle, signal, metrics, start, end, onProgress, stats, videoIterator, audioStart = start, audioEnd = end},
+  {
+    fileHandle,
+    signal,
+    metrics,
+    start,
+    end,
+    onProgress,
+    stats,
+    videoIterator,
+    audioIterators = [],
+    audioStart = start,
+    audioEnd = end,
+  },
 ) {
   const session = await createMediaOutput({fileHandle, signal, metrics}),
     {output} = session;
@@ -229,11 +242,14 @@ async function muxAvcAacSession(
     const video = new EncodedVideoPacketSource('avc');
     output.addVideoTrack(video, {...(await trackMetadata(videoTrack)), rotation: await videoTrack.getRotation()});
     const streams = [{source: video, isVideo: true, iterator: videoIterator}];
-    for (const audio of audioTracks) {
+    for (const [index, audio] of audioTracks.entries()) {
       signal?.throwIfAborted();
       const source = new EncodedAudioPacketSource('aac');
       output.addAudioTrack(source, await trackMetadata(audio));
-      streams.push({source, iterator: audioPackets(audio, {start: audioStart, end: audioEnd, signal})});
+      streams.push({
+        source,
+        iterator: audioIterators[index] ?? audioPackets(audio, {start: audioStart, end: audioEnd, signal}),
+      });
     }
     return await muxPackets(session, streams, {start, end, signal, onProgress, stats, metrics});
   } finally {
@@ -365,7 +381,23 @@ async function encodeSelection(
   const track = videos[0];
   if (!(await track.canDecode())) throw new Error('当前浏览器无法解码这段录像，请更新浏览器。');
   const settings = await readVideoEncodingSettings(track, {signal, metrics});
-  const videoIterator = encodeVideoRange(track, {start, end, origin: start, signal, compositor, metrics, settings});
+  const cache = createEncodeWorkerCache();
+  // Danmaku composition shares one canvas, so only plain re-encodes are chunked.
+  const chunked =
+    !compositor &&
+    !cache.read(settings)?.sequential &&
+    (typeof end === 'function' || end - start >= 3 * ENCODE_CHUNK_SECONDS);
+  const pipeline = chunked
+    ? encodeVideoRangeChunked(track, {
+        start,
+        end,
+        settings,
+        signal,
+        metrics,
+        cache,
+        audio: audios.map(audio => audioPackets(audio, {start, end, signal})),
+      })
+    : {video: encodeVideoRange(track, {start, end, origin: start, signal, compositor, metrics, settings})};
   onProcessingStart();
   return muxAvcAacSession(track, audios, {
     fileHandle,
@@ -375,7 +407,8 @@ async function encodeSelection(
     end,
     onProgress,
     stats: {strategy: 'full'},
-    videoIterator,
+    videoIterator: pipeline.video,
+    audioIterators: pipeline.audio,
   });
 }
 

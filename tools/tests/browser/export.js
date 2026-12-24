@@ -1,4 +1,6 @@
-import {Input, BlobSource, MP4, EncodedPacketSink} from 'mediabunny';
+import {Input, BlobSource, MP4, EncodedPacketSink, VideoSampleSink} from 'mediabunny';
+import {createExportMetrics} from '../../../src/media/export-metrics.js';
+import {createEncodeWorkerCache} from '../../../src/media/parallel-encoding.js';
 import {convertMp4} from '../support/media-helpers.mjs';
 import {inspectMedia} from '../support/media-info.mjs';
 
@@ -11,6 +13,20 @@ async function videoFrames(blob) {
       frames.push({timestamp: packet.timestamp, duration: packet.duration});
     }
     return frames.sort((a, b) => a.timestamp - b.timestamp);
+  } finally {
+    input.dispose();
+  }
+}
+
+async function decodedFrames(blob) {
+  const input = new Input({source: new BlobSource(blob), formats: [MP4]});
+  try {
+    let count = 0;
+    for await (const sample of new VideoSampleSink(await input.getPrimaryVideoTrack()).samples()) {
+      count++;
+      sample.close();
+    }
+    return count;
   } finally {
     input.dispose();
   }
@@ -53,6 +69,39 @@ export async function runExportChecks() {
       }
       cases.push({start, end, ms, bytes: output.size, frames: actual.length, ...info});
       await save(`precise-${start}.mp4`, output);
+    }
+    // Chunked full re-encode with two concurrent encoder sessions must equal the
+    // sequential result frame for frame, in one decodable sample description.
+    {
+      const [start, end] = [1.25, 19.5];
+      const cache = createEncodeWorkerCache();
+      const format = {width: reference.width, height: reference.height, frameRate: 30};
+      cache.write(format, {workers: 2});
+      const metrics = createExportMetrics();
+      let output;
+      try {
+        status.textContent = '正在验证分段并行编码';
+        output = await convertMp4(blob, {start, end: () => end, forceFullEncode: true, metrics});
+      } finally {
+        localStorage.removeItem('biliClip.encodeWorkers');
+      }
+      const {gauges, counters} = metrics.snapshot();
+      if (gauges.encodeWorkers?.peak !== 2 || !(counters.encodeChunks >= 2))
+        throw new Error(`分段编码没有按两路多段运行：${gauges.encodeWorkers?.peak} 路 ${counters.encodeChunks} 段`);
+      const expected = frames.filter(frame => frame.timestamp < end && frame.timestamp + frame.duration > start);
+      const actual = await videoFrames(output);
+      if (
+        actual.length !== expected.length ||
+        actual.some((frame, i) => Math.abs(frame.timestamp - Math.max(0, expected[i].timestamp - start)) > 0.001)
+      )
+        throw new Error(`分段编码丢帧或改变帧时间：${actual.length}/${expected.length}`);
+      const decoded = await decodedFrames(output);
+      if (decoded !== expected.length) throw new Error(`分段编码结果无法完整解码：${decoded}/${expected.length}`);
+      const info = await inspectMedia(output);
+      if (!info.hasAudio || Math.abs(info.duration - (end - start)) > 0.1)
+        throw new Error(`分段编码音画错误：${JSON.stringify(info)}`);
+      cases.push({start, end, chunks: counters.encodeChunks, frames: actual.length, bytes: output.size});
+      await save('precise-chunked.mp4', output);
     }
     const controller = new AbortController();
     let canceled = false;
