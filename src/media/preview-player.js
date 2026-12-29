@@ -135,7 +135,9 @@ export function makeHlsLoader(request) {
 // Only the settled position is decoded. Every seek restarts sequential fragment
 // loading, so a drag shows stills and seeks when the pointer rests.
 const SETTLE_MS = 160,
-  UNSTILLED_SEEK_MS = 250;
+  UNSTILLED_SEEK_MS = 250,
+  // A key step usually shows its frame at once; only a slower one gets the still and notice.
+  QUIET_MS = 250;
 // A fragment's first frame sits slightly after its nominal start, and most
 // fragments begin mid-GOP. Positioned inside that gap, hls.js appends the
 // fragment again; the browser then drops the following frames until the next
@@ -178,7 +180,9 @@ export function createPlayer({
     scrubTime = null,
     settle = null,
     lastSeek = 0,
-    timing = null;
+    timing = null,
+    quiet = false,
+    quietTimer = null;
   const clockOffsets = new Map();
   let fragments = [],
     fragmentCursor = -1,
@@ -415,6 +419,9 @@ export function createPlayer({
     return {url: playlist.url, data: playlist.data};
   };
   function seek(time) {
+    const silent = quiet;
+    quiet = false;
+    clearTimeout(quietTimer);
     video.pause();
     presented = false;
     lastSeek = performance.now();
@@ -458,7 +465,13 @@ export function createPlayer({
       showStill(frameUrl(time));
       attach(found, local);
     } else {
-      waiting('正在加载…', hasFrame || video.readyState >= 2);
+      if (silent && hasFrame)
+        quietTimer = setTimeout(() => {
+          if (target === null) return;
+          showStill(frameUrl(time));
+          waiting('正在加载…', true);
+        }, QUIET_MS);
+      else waiting('正在加载…', hasFrame || video.readyState >= 2);
       target = local;
       video.currentTime = local;
     }
@@ -486,6 +499,7 @@ export function createPlayer({
       target = null;
       hasFrame = true;
       loading.hidden = true;
+      clearTimeout(quietTimer);
       if (timing) {
         const {started, ...sample} = timing;
         timing = null;
@@ -513,9 +527,11 @@ export function createPlayer({
     seek(time);
     if (!scrubbing) ready();
   }
-  function scrub(time) {
+  // A keyboard step is quiet: the current frame stays until the new one is decoded.
+  function scrub(time, {step = false} = {}) {
     scrubTime = time;
-    const shown = showStill(frameUrl(time));
+    quiet = step;
+    const shown = !step && showStill(frameUrl(time));
     if (shown) loading.hidden = true;
     clearTimeout(settle);
     settle = null;
@@ -565,6 +581,8 @@ export function createPlayer({
     scrubTime = null;
     clearTimeout(settle);
     settle = null;
+    clearTimeout(quietTimer);
+    quiet = false;
     hideStill();
   }
   function destroy() {

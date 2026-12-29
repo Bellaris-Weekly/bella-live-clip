@@ -477,8 +477,8 @@ export function createApp({
       void stepFrame(direction);
       return true;
     },
-    onPreview: t => {
-      player?.scrub(t);
+    onPreview: (t, options) => {
+      player?.scrub(t, options);
       updateClock(t);
     },
     onScrubStart: ({type}) => {

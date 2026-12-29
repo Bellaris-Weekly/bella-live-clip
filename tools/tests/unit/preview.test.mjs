@@ -425,6 +425,38 @@ test('a drag paints stills and seeks the video only where the pointer rests', as
   assert.equal(seeks.length, 2);
   f.player.destroy();
 });
+test('a key step keeps the current frame, and shows the still only when decoding is slow', async t => {
+  const f = await scrubFixture(t);
+  const seeks = [];
+  Object.defineProperty(f.video, 'currentTime', {
+    get: () => seeks.at(-1) ?? 0,
+    set: value => {
+      seeks.push(value);
+      f.video.seeking = true;
+    },
+  });
+  const decoded = () => {
+    f.video.seeking = false;
+    f.video.dispatchEvent(new Event('seeked'));
+  };
+  const step = time => {
+    f.player.beginScrub();
+    f.player.scrub(time, {step: true});
+    f.player.endScrub();
+  };
+  step(105);
+  assert.deepEqual([seeks, f.image.hidden, f.loading.hidden], [[105], true, true], 'seeks at once, no still');
+  t.mock.timers.tick(200);
+  decoded();
+  t.mock.timers.tick(1000);
+  assert.deepEqual([f.image.hidden, f.loading.hidden], [true, true], 'a fast frame never flashes the still');
+  step(110);
+  t.mock.timers.tick(250);
+  assert.deepEqual([f.image.getAttribute('src'), f.image.hidden, f.loading.hidden], ['still-110', false, false]);
+  decoded();
+  assert.deepEqual([f.image.hidden, f.loading.hidden], [true, true]);
+  f.player.destroy();
+});
 test('a release after the rest seek does not seek again and clears the still', async t => {
   const f = await scrubFixture(t);
   const seeks = [];

@@ -333,7 +333,7 @@ export function createTimeline({
       current = next[type];
       setSelection(next, true, 'edit');
     }
-    onPreview(current);
+    onPreview(current, {step: true});
     onScrubEnd?.(current);
   }
   // reset() takes a duration (0..duration) or explicit {start,end} bounds.
