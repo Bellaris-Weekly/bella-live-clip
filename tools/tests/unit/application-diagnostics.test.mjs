@@ -27,7 +27,8 @@ const stubs = {
       destroy(){this.clear();this.destroyed=true;}
     };
   };`,
-  playback: 'export const createPlayback=()=>scenario.playback;export const bindVideoControls=()=>{};',
+  playback:
+    'export const createPlayback=()=>scenario.playback;export const bindSurfaceControls=()=>{};export const bindIdleControls=()=>{};',
   thumbnails:
     'export const readThumbnail=async()=>{};export const createThumbnails=()=>({clear(){},load(record,streams,options){scenario.thumbnailOptions=options;},setStreams(parts){scenario.thumbnailStreams=parts;},resume(){scenario.thumbnailResumes++;},sweep(){},update(){}});',
   'submission-export': 'export const exportSubmission=(request,record,selection,options)=>scenario.export(options);',

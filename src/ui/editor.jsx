@@ -14,30 +14,129 @@ class Frozen extends Component {
     return children;
   }
 }
-const Monitor = ({actions}) => (
-  <Frozen>
-    <div id="playerWrap">
+// The media layers are driven by the player, so Preact renders them once. The controls on top
+// re-render; the bar only shows in fullscreen, where the editor's own transport is out of view.
+const Monitor = ({store, actions}) => (
+  <div id="playerWrap">
+    <Frozen>
       <video id="fullVideo" tabIndex={0} playsInline preload="metadata" />
       <canvas id="pageMirror" hidden tabIndex={0} role="button" aria-label="B 站同步画面，点击播放或暂停" />
       <canvas id="danmakuPreview" hidden aria-hidden="true" />
       <img id="videoStill" hidden alt="" />
       <div id="videoLoading">正在加载…</div>
-      <button type="button" id="exitVideoFullscreen">
-        退出全屏
-      </button>
-      <button
-        type="button"
-        id="previewScreenshot"
-        aria-label="截图"
-        title="截图"
-        onClick={actions.screenshot}
-        onDblClick={event => event.stopPropagation()}
-      >
-        <Icon name="camera" />
-      </button>
-    </div>
-  </Frozen>
+    </Frozen>
+    <button
+      type="button"
+      id="previewScreenshot"
+      aria-label="截图"
+      title="截图"
+      onClick={actions.screenshot}
+      onDblClick={event => event.stopPropagation()}
+    >
+      <Icon name="camera" />
+    </button>
+    <FullscreenBar store={store} actions={actions} />
+  </div>
 );
+
+function FullscreenBar({store, actions}) {
+  const {time, start, end} = store.playhead.value,
+    selection = store.selection.value,
+    paused = store.paused.value,
+    ready = store.ready.value,
+    busy = store.busy.value,
+    submission = store.record.value?.kind === 'submission';
+  const dragging = useRef(false);
+  const span = Math.max(end - start, 1e-6),
+    at = t => `${Math.min(100, Math.max(0, ((t - start) / span) * 100))}%`;
+  const timeAt = event => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    return start + Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width)) * span;
+  };
+  const release = event => {
+    if (!dragging.current) return;
+    dragging.current = false;
+    actions.fullscreenScrubEnd(timeAt(event));
+  };
+  return (
+    <div class="fs-bar">
+      <div
+        class="fs-progress"
+        role="slider"
+        aria-label="播放进度"
+        aria-valuemin={start}
+        aria-valuemax={end}
+        aria-valuenow={time}
+        onPointerDown={event => {
+          if (event.button !== 0 || !ready || busy) return;
+          event.currentTarget.setPointerCapture(event.pointerId);
+          dragging.current = true;
+          actions.fullscreenScrubStart();
+          actions.fullscreenScrub(timeAt(event));
+        }}
+        onPointerMove={event => dragging.current && actions.fullscreenScrub(timeAt(event))}
+        onPointerUp={release}
+        onPointerCancel={release}
+      >
+        <div class="fs-track">
+          <div
+            class="fs-selection"
+            style={{left: at(selection.start), width: `calc(${at(selection.end)} - ${at(selection.start)})`}}
+          />
+          <div class="fs-played" style={{width: at(time)}} />
+        </div>
+        <div class="fs-thumb" style={{left: at(time)}} />
+      </div>
+      <div class="fs-row">
+        <button
+          type="button"
+          class="icon"
+          aria-label={paused ? '播放' : '暂停'}
+          title={`${paused ? '播放' : '暂停'}（${keyText(store, 'toggle')}）`}
+          disabled={busy || !ready}
+          onClick={actions.togglePlayback}
+        >
+          <Icon name={paused ? 'play' : 'pause'} />
+        </button>
+        {!submission && (
+          <>
+            <button
+              type="button"
+              class="icon"
+              aria-label="上一帧"
+              title={`上一帧（${keyText(store, 'previousFrame')}）`}
+              disabled={busy || !ready}
+              onClick={() => actions.stepFrame(-1)}
+            >
+              <Icon name="prevFrame" />
+            </button>
+            <button
+              type="button"
+              class="icon"
+              aria-label="下一帧"
+              title={`下一帧（${keyText(store, 'nextFrame')}）`}
+              disabled={busy || !ready}
+              onClick={() => actions.stepFrame(1)}
+            >
+              <Icon name="nextFrame" />
+            </button>
+          </>
+        )}
+        <span class="fs-clock">{store.clock.value}</span>
+        <span class="spacer" />
+        <button
+          type="button"
+          class="icon"
+          aria-label="退出全屏"
+          title="退出全屏（Esc）"
+          onClick={actions.exitFullscreen}
+        >
+          <Icon name="shrink" />
+        </button>
+      </div>
+    </div>
+  );
+}
 const Track = () => (
   <Frozen>
     <div id="timeline" tabIndex={0} aria-label="剪辑时间轴">
@@ -321,7 +420,7 @@ export function Editor({store, actions}) {
       <div class={`editor${extras ? ' has-side' : ''}`} hidden={composing}>
         <div class="editor-main">
           <div class="stage">
-            <Monitor actions={actions} />
+            <Monitor store={store} actions={actions} />
             <Transport {...props} />
             <Segments {...props} />
             <TimelineCard {...props} />

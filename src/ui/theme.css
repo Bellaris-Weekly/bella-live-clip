@@ -1292,16 +1292,6 @@ fieldset {
 #fullVideo:fullscreen {
   clip-path: none;
 }
-#exitVideoFullscreen {
-  display: none;
-  position: absolute;
-  top: 10px;
-  left: 10px;
-  z-index: 2;
-}
-#playerWrap:fullscreen #exitVideoFullscreen {
-  display: block;
-}
 #danmakuPreview {
   position: absolute;
   inset: 0;
@@ -1359,6 +1349,88 @@ fieldset {
 #previewScreenshot:focus-visible {
   opacity: 1;
   pointer-events: auto;
+}
+/* Fullscreen: our own bar (the native controls would fullscreen the bare video, without overlays).
+   The bar and the screenshot button hide with the pointer when it rests. */
+.fs-bar {
+  display: none;
+}
+#playerWrap:fullscreen .fs-bar {
+  position: absolute;
+  inset: auto 0 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 28px 16px 10px;
+  background: linear-gradient(transparent, rgb(0 0 0 / 0.65));
+  color: #fff;
+  transition: opacity 0.2s;
+}
+#playerWrap:fullscreen[data-idle] {
+  cursor: none;
+}
+#playerWrap:fullscreen[data-idle] :is(.fs-bar, #previewScreenshot) {
+  opacity: 0;
+  pointer-events: none;
+}
+.fs-progress {
+  position: relative;
+  height: 18px;
+  cursor: pointer;
+  touch-action: none;
+}
+.fs-track {
+  position: absolute;
+  inset: 7px 0;
+  overflow: hidden;
+  border-radius: 2px;
+  background: rgb(255 255 255 / 0.25);
+  transition: inset 0.12s;
+}
+.fs-progress:hover .fs-track {
+  inset: 6px 0;
+}
+.fs-selection,
+.fs-played {
+  position: absolute;
+  inset-block: 0;
+}
+.fs-selection {
+  background: rgb(255 255 255 / 0.3);
+}
+.fs-played {
+  left: 0;
+  background: hsl(var(--primary));
+}
+.fs-thumb {
+  position: absolute;
+  top: 50%;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.5);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+.fs-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.fs-row button.icon {
+  color: #fff;
+}
+.fs-row button.icon:hover:not(:disabled) {
+  background: rgb(255 255 255 / 0.15);
+  color: #fff;
+}
+.fs-clock {
+  margin-left: 6px;
+  font: 12px var(--mono);
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 1px 2px #000;
 }
 .transport {
   display: flex;

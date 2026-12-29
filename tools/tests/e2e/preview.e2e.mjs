@@ -617,38 +617,37 @@ test('danmaku catalog and image bytes survive seeks, while closing preview relea
   }
 });
 
-test('fullscreen includes danmaku and native media controls, with an explicit exit button', async () => {
+test('fullscreen includes danmaku; a click toggles playback and a double click leaves it unchanged', async () => {
   const {page} = await danmakuPage();
   try {
     await page.addStyleTag({content: await readFile('src/ui/theme.css', 'utf8')});
     await page.evaluate(() => window.danmakuRig.preview.setEnabled(true));
     await page.waitForFunction(() => !window.danmakuRig.canvas.hidden && window.overlayPixels().count > 10);
-    await page.evaluate(() => window.danmakuRig.video.dispatchEvent(new MouseEvent('dblclick')));
+    await page.evaluate(() => (window.danmakuRig.video.id = 'fullVideo'));
+    const box = await page.evaluate(() => {
+      const rect = window.danmakuRig.video.getBoundingClientRect();
+      return {x: rect.x + rect.width / 2, y: rect.y + rect.height / 2};
+    });
+    const paused = await page.evaluate(() => window.danmakuRig.video.paused);
+    await page.mouse.dblclick(box.x, box.y);
     await page.waitForFunction(() => document.fullscreenElement === window.danmakuRig.wrap);
     const result = await page.evaluate(() => {
       const r = window.danmakuRig;
       return {
         included: document.fullscreenElement.contains(r.canvas),
         controls: r.video.controls,
-        noVideoOnlyFullscreen: r.video.controlsList.contains('nofullscreen'),
-        exit: getComputedStyle(r.exitButton).display,
+        paused: r.video.paused,
         width: r.canvas.getBoundingClientRect().width,
       };
     });
-    assert.equal(result.included, true);
-    assert.equal(result.controls, true);
-    assert.equal(result.noVideoOnlyFullscreen, true);
-    assert.notEqual(result.exit, 'none');
-    assert.ok(result.width > 320);
-    // A click on the picture toggles playback; Chrome's native controls do not do it reliably.
-    await page.evaluate(() => (window.danmakuRig.video.id = 'fullVideo'));
-    const paused = await page.evaluate(() => window.danmakuRig.video.paused);
+    assert.deepEqual({...result, width: result.width > 320}, {included: true, controls: false, paused, width: true});
     const center = await page.evaluate(() => ({x: innerWidth / 2, y: innerHeight / 2}));
     await page.mouse.click(center.x, center.y);
     await page.waitForFunction(was => window.danmakuRig.video.paused !== was, paused);
-    await page.evaluate(() => window.danmakuRig.exitButton.click());
-    await page.waitForFunction(() => !document.fullscreenElement && !window.danmakuRig.video.controls);
-    assert.equal(await page.evaluate(() => window.danmakuRig.video.controls), false);
+    await page.waitForTimeout(400);
+    await page.mouse.dblclick(center.x, center.y);
+    await page.waitForFunction(() => !document.fullscreenElement);
+    assert.equal(await page.evaluate(() => window.danmakuRig.video.paused), !paused);
   } finally {
     await page.close();
   }

@@ -35,7 +35,7 @@ import {RecordingPlan} from '../media/recording-plan.js';
 import {recordingStreams} from '../media/recording-streams.js';
 import {createPlayer} from '../media/preview-player.js';
 import {createDanmakuPreview} from '../danmaku/preview.js';
-import {createPlayback, bindVideoControls} from '../media/playback.js';
+import {createPlayback, bindIdleControls, bindSurfaceControls} from '../media/playback.js';
 import {createThumbnails} from '../media/thumbnails.js';
 import {sharePlaylists} from '../services/shared-playlists.js';
 import {estimateRecordingRate, estimateSelectionBytes, estimateSubmissionBytes} from '../media/recording-estimate.js';
@@ -171,6 +171,17 @@ export function createApp({
     markEnd: () => editorInput.markEnd(),
     stepFrame: direction => void stepFrame(direction),
     screenshot: () => void captureScreenshot(),
+    // The fullscreen bar's progress drag, as a playhead drag on the timeline.
+    fullscreenScrubStart: () => scrubStart({type: 'playhead'}),
+    fullscreenScrub: t => {
+      timeline.setCurrent(t);
+      scrubPreview(t);
+    },
+    fullscreenScrubEnd: t => {
+      timeline.setCurrent(t);
+      scrubEnd(t, {commitPosition: true});
+    },
+    exitFullscreen: () => void document.exitFullscreen().catch(error => status(error.message, true)),
     setCover: () => void setCover(),
     typeTime: (edge, value) => editorInput.typeTime(edge, value),
     versionClick: event => versionControl.click(event),
@@ -314,7 +325,8 @@ export function createApp({
     seek: seekTo,
   });
   const activePlayback = () => (playerKind === 'submission' ? player : playback);
-  bindVideoControls(video, playback, status, {fullscreenTarget: $('playerWrap'), exitButton: $('exitVideoFullscreen')});
+  bindSurfaceControls(video, {onToggle: () => playback.toggle(), onError: status, fullscreenTarget: $('playerWrap')});
+  bindIdleControls($('playerWrap'));
   // The player and the timeline strip read the same stills; one video needs one copy.
   let storyboard = null;
   function storyboardFor(submission) {
@@ -461,6 +473,41 @@ export function createApp({
   });
   let scrubReturnTime = null,
     wholeBeforeScrub = false;
+  // The timeline and the fullscreen progress bar scrub through the same steps.
+  const scrubPreview = (t, options) => {
+    player?.scrub(t, options);
+    updateClock(t);
+  };
+  const scrubStart = ({type}) => {
+    wholeBeforeScrub = store.whole.value;
+    danmakuPreview.setScrubbing(true);
+    scrubReturnTime = type === 'playhead' ? null : (player?.position() ?? null);
+    activePlayback()?.begin();
+    if (playerKind === 'live') player.beginScrub();
+    if (isSubmission()) {
+      submissionThumbnails = true;
+      thumbnails.update(timeline.getView());
+    }
+  };
+  const scrubEnd = (time, {canceled = false, commitPosition = false} = {}) => {
+    if (canceled) {
+      scrubReturnTime ??= time;
+      if (wholeBeforeScrub && !store.whole.value) {
+        store.whole.value = true;
+        updateExportSummary();
+      }
+    }
+    if (commitPosition && !canceled) scrubReturnTime = null;
+    if (playerKind === 'live') player.endScrub(scrubReturnTime ?? undefined);
+    activePlayback()?.end({commit: !canceled, time: scrubReturnTime ?? undefined});
+    if (scrubReturnTime !== null) {
+      const time = player.position();
+      timeline.setCurrent(time);
+      updateClock(time);
+    }
+    scrubReturnTime = null;
+    danmakuPreview.setScrubbing(false);
+  };
   const timeline = createTimeline({
     track: $('timeline'),
     startHandle: $('startHandle'),
@@ -477,40 +524,9 @@ export function createApp({
       void stepFrame(direction);
       return true;
     },
-    onPreview: (t, options) => {
-      player?.scrub(t, options);
-      updateClock(t);
-    },
-    onScrubStart: ({type}) => {
-      wholeBeforeScrub = store.whole.value;
-      danmakuPreview.setScrubbing(true);
-      scrubReturnTime = type === 'playhead' ? null : (player?.position() ?? null);
-      activePlayback()?.begin();
-      if (playerKind === 'live') player.beginScrub();
-      if (isSubmission()) {
-        submissionThumbnails = true;
-        thumbnails.update(timeline.getView());
-      }
-    },
-    onScrubEnd: (time, {canceled = false, commitPosition = false} = {}) => {
-      if (canceled) {
-        scrubReturnTime ??= time;
-        if (wholeBeforeScrub && !store.whole.value) {
-          store.whole.value = true;
-          updateExportSummary();
-        }
-      }
-      if (commitPosition && !canceled) scrubReturnTime = null;
-      if (playerKind === 'live') player.endScrub(scrubReturnTime ?? undefined);
-      activePlayback()?.end({commit: !canceled, time: scrubReturnTime ?? undefined});
-      if (scrubReturnTime !== null) {
-        const time = player.position();
-        timeline.setCurrent(time);
-        updateClock(time);
-      }
-      scrubReturnTime = null;
-      danmakuPreview.setScrubbing(false);
-    },
+    onPreview: scrubPreview,
+    onScrubStart: scrubStart,
+    onScrubEnd: scrubEnd,
     onSelection: (selection, source) => {
       if (source === 'edit' && store.whole.value) store.whole.value = false;
       if (preview) composer?.clearMark();
@@ -539,7 +555,11 @@ export function createApp({
       !document.hidden &&
       !timeline.isInteracting(),
   });
-  const updateClock = t => (store.clock.value = formatTimeRange(t, playbackTotal, ' / '));
+  const updateClock = t =>
+    batch(() => {
+      store.clock.value = formatTimeRange(t, playbackTotal, ' / ');
+      store.playhead.value = {time: t, ...timeline.getBounds()};
+    });
   function usePlayer(kind) {
     if (playerKind === kind) return;
     player?.destroy();

@@ -47,6 +47,8 @@ export function createStore({member, exportMode, observedRoute = null}) {
     }),
     paused: signal(true),
     clock: signal('00:00 / 00:00'),
+    // Where the playhead is within the timeline's bounds, for the fullscreen progress bar.
+    playhead: signal({time: 0, start: 0, end: 1}),
     segments: signal([]),
     segmentIndex: signal(0),
     selection: signal({start: 0, end: 1}),

@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {formatTimeRange} from '../../../src/shared/format.js';
-import {createPlayback, bindVideoControls} from '../../../src/media/playback.js';
+import {createPlayback, bindIdleControls, bindSurfaceControls} from '../../../src/media/playback.js';
 import {createTimeline} from '../../../src/ui/timeline.js';
 
 class Element {
@@ -220,45 +220,55 @@ test('默认选区覆盖整场，两端直接位于时间轴起止位置', () =>
   }
 });
 
-test('普通画面隐藏控件并响应点击，全屏和退出时切换原生控件', async () => {
+test('单击切换播放，双击切换全屏且不改变播放状态', async () => {
   const video = Object.assign(new EventTarget(), makeVideo(true));
   const root = {fullscreenElement: null};
-  video.ownerDocument = new EventTarget();
+  video.ownerDocument = Object.assign(new EventTarget(), {
+    exitFullscreen: async () => (root.fullscreenElement = null),
+  });
   video.getRootNode = () => root;
-  let requests = 0;
-  video.requestFullscreen = async () => {
-    requests++;
-    root.fullscreenElement = video;
-    video.ownerDocument.dispatchEvent(new Event('fullscreenchange'));
-  };
+  const wrap = {requestFullscreen: async () => (root.fullscreenElement = wrap), contains: node => node === video};
   const fail = () => assert.fail('播放器操作失败');
-  bindVideoControls(video, createPlayback(video, fail, unrestricted), fail);
+  const playback = createPlayback(video, fail, unrestricted);
+  bindSurfaceControls(video, {onToggle: () => playback.toggle(), onError: fail, fullscreenTarget: wrap});
   const click = detail => video.dispatchEvent(Object.assign(new Event('click'), {detail}));
-  assert.equal(video.controls, false);
+  const doubleClick = async () => {
+    click(1);
+    click(2);
+    video.dispatchEvent(new Event('dblclick'));
+    await Promise.resolve();
+  };
   click(1);
   assert.equal(video.paused, false);
   click(1);
   assert.equal(video.paused, true);
-  click(2);
-  assert.equal(video.paused, true);
-  video.dispatchEvent(new Event('dblclick'));
-  await Promise.resolve();
-  assert.equal(requests, 1);
-  assert.equal(video.controls, true);
-  const fullscreenClick = Object.assign(new Event('click', {cancelable: true}), {detail: 1});
-  video.dispatchEvent(fullscreenClick);
-  assert.equal(video.paused, false, '全屏点击画面同样切换');
-  assert.equal(fullscreenClick.defaultPrevented, true, '取消原生控件的切换，避免切换两次');
+  await doubleClick();
+  assert.deepEqual([root.fullscreenElement, video.paused], [wrap, true], '进入全屏，仍是暂停');
   click(1);
-  video.dispatchEvent(new Event('dblclick'));
-  assert.equal(requests, 1);
-  for (const target of [null, {}]) {
-    root.fullscreenElement = target;
-    video.ownerDocument.dispatchEvent(new Event('fullscreenchange'));
-    assert.equal(video.controls, false, '退出视频全屏或其他元素全屏时隐藏');
-  }
-  click(1);
-  assert.equal(video.paused, false);
+  assert.equal(video.paused, false, '全屏时单击同样切换');
+  await doubleClick();
+  assert.deepEqual([root.fullscreenElement, video.paused], [null, false], '全屏时双击退出，仍在播放');
+});
+
+test('全屏控件在指针静止后隐藏，悬停在控件上时保留', t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
+  let hovering = false;
+  const container = Object.assign(new EventTarget(), {
+    dataset: {},
+    ownerDocument: new EventTarget(),
+    querySelector: () => (hovering ? {} : null),
+  });
+  bindIdleControls(container);
+  container.dispatchEvent(new Event('pointermove'));
+  t.mock.timers.tick(2400);
+  assert.equal('idle' in container.dataset, false);
+  t.mock.timers.tick(100);
+  assert.equal(container.dataset.idle, '');
+  container.dispatchEvent(new Event('pointermove'));
+  assert.equal('idle' in container.dataset, false);
+  hovering = true;
+  t.mock.timers.tick(2500);
+  assert.equal('idle' in container.dataset, false, '悬停在控件上不隐藏');
 });
 
 test('键盘调整播放位置和两个边界后保留播放或暂停状态', t => {

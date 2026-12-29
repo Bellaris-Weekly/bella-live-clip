@@ -1,7 +1,7 @@
 // Runs inside Chromium against the real player and hls.js.
 import {createPlayer} from '../../../src/media/preview-player.js';
 import {readFragmentStill} from '../../../src/media/fragment-still.js';
-import {createPlayback, bindVideoControls} from '../../../src/media/playback.js';
+import {createPlayback, bindSurfaceControls} from '../../../src/media/playback.js';
 import {createDanmakuPreview} from '../../../src/danmaku/preview.js';
 import {RecordingPlan} from '../../../src/media/recording-plan.js';
 import {createTimeline} from '../../../src/ui/timeline.js';
@@ -11,12 +11,9 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 function rig({start = 1000, onTime = () => {}} = {}) {
   const video = document.createElement('video');
   video.muted = true;
-  const wrap = document.createElement('div'),
-    exitButton = document.createElement('button');
+  const wrap = document.createElement('div');
   wrap.id = 'playerWrap';
-  exitButton.id = 'exitVideoFullscreen';
-  exitButton.textContent = '退出全屏';
-  wrap.append(video, exitButton);
+  wrap.append(video);
   document.body.append(wrap);
   const loading = document.createElement('div'),
     still = document.createElement('img');
@@ -44,7 +41,7 @@ function rig({start = 1000, onTime = () => {}} = {}) {
     onTime,
     api,
   });
-  return {video, loading, still, player, counts, api, record, wrap, exitButton};
+  return {video, loading, still, player, counts, api, record, wrap};
 }
 
 async function settled({video, loading}, timeout) {
@@ -119,7 +116,7 @@ window.setupDanmakuPreview = async () => {
     position: () => r.player.position(),
     seek: time => r.player.seek(time),
   });
-  bindVideoControls(r.video, playback, () => {}, {fullscreenTarget: r.wrap, exitButton: r.exitButton});
+  bindSurfaceControls(r.video, {onToggle: () => playback.toggle(), onError: () => {}, fullscreenTarget: r.wrap});
   const errors = [],
     diagnostics = [];
   const preview = createDanmakuPreview({
@@ -225,9 +222,10 @@ function controlledRig(range) {
     position: () => r.player.position(),
     seek: time => r.player.seek(time),
   });
-  bindVideoControls(r.video, playback, message => errors.push(message), {
+  bindSurfaceControls(r.video, {
+    onToggle: () => playback.toggle(),
+    onError: message => errors.push(message),
     fullscreenTarget: r.wrap,
-    exitButton: r.exitButton,
   });
   return {...r, playback, errors};
 }

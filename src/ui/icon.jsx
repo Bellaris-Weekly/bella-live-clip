@@ -22,6 +22,7 @@ const PATHS = {
   toStart: 'M5 5v14M19 5 9 12l10 7z',
   toEnd: 'M19 5v14M5 5l10 7-10 7z',
   expand: 'M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7',
+  shrink: 'M4 10h6V4M20 14h-6v6M10 10 3 3M14 14l7 7',
   minus: 'M5 12h14',
   plus: 'M12 5v14M5 12h14',
   prevFrame: 'M6 5v14M18 6l-8 6 8 6z',

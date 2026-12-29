@@ -84,16 +84,18 @@ export function createPlayback(video, onError, {getRange, position, seek}) {
   };
 }
 
+// Click toggles playback, double click toggles fullscreen of fullscreenTarget (the whole monitor,
+// so overlays come along). The pair's first click already toggled playback; the double click undoes it.
 export function bindSurfaceControls(surface, {onToggle, onError, fullscreenTarget = surface, keyboard = false} = {}) {
-  const fullscreen = () => isElementFullscreen(surface);
   const onClick = event => {
-    // Chrome's fullscreen media controls do not reliably toggle on a click on the picture.
-    // Cancelling their default keeps one toggle; clicks on the control bar never reach here.
-    event.preventDefault();
     if (event.detail === 1) onToggle();
   };
   const onDblClick = () => {
-    if (!fullscreen()) void fullscreenTarget.requestFullscreen().catch(error => onError(error.message, true));
+    onToggle();
+    const request = isElementFullscreen(surface)
+      ? surface.ownerDocument.exitFullscreen()
+      : fullscreenTarget.requestFullscreen();
+    void request.catch(error => onError(error.message, true));
   };
   const onKeyDown = event => {
     if (event.key === ' ' || event.key === 'Enter') {
@@ -112,22 +114,19 @@ export function bindSurfaceControls(surface, {onToggle, onError, fullscreenTarge
   };
 }
 
-// Keep native media controls, but include the overlay in the fullscreen tree.
-export function bindVideoControls(video, playback, onError, {fullscreenTarget = video, exitButton} = {}) {
-  const sync = () => {
-    video.controls = isElementFullscreen(video);
-    // The native fullscreen button targets only <video>, excluding siblings.
-    if (fullscreenTarget !== video) video.controlsList?.add('nofullscreen');
+// Fullscreen controls hide, with the pointer, after it rests; hovering them keeps them.
+export function bindIdleControls(container, {delay = 2500, controls = '.fs-bar'} = {}) {
+  let timer = null;
+  const rest = () => {
+    timer = null;
+    if (container.querySelector(`${controls}:hover`)) wake();
+    else container.dataset.idle = '';
   };
-  exitButton?.addEventListener('click', () => {
-    if (isElementFullscreen(fullscreenTarget))
-      void video.ownerDocument.exitFullscreen().catch(error => onError(error.message, true));
-  });
-  video.ownerDocument.addEventListener('fullscreenchange', sync);
-  bindSurfaceControls(video, {
-    onToggle: () => playback.toggle(),
-    onError,
-    fullscreenTarget,
-  });
-  sync();
+  const wake = () => {
+    delete container.dataset.idle;
+    clearTimeout(timer);
+    timer = setTimeout(rest, delay);
+  };
+  for (const type of ['pointermove', 'pointerdown']) container.addEventListener(type, wake);
+  container.ownerDocument.addEventListener('fullscreenchange', wake);
 }
