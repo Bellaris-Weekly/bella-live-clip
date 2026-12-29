@@ -29,6 +29,11 @@ identical except for their CommonJS/ES module wrappers. Do not share media data.
 - Frame message channel: `bella-screenshot-shortcut-v1`; `hello`, `config` (record),
   `capture`. Verify parent/direct-child Window identity and origin. A referrer-free
   child may send only the empty hello to `*`; config/capture use an exact origin.
+- Page-local player (clip editor in a shadow root): its element carries
+  `data-bella-screenshot-local-v1`. Before choosing a page player, the keyboard owner
+  dispatches a cancelable `bella-screenshot-local-capture-v1` Event to it (skipped while
+  native fullscreen is outside it); cancelling claims the press and that player captures
+  synchronously in the listener. `bindLocalScreenshot(element, capture)` binds it.
 - Select one visible player, preferring native fullscreen, focused frame, then
   last interacted player / largest visible video. Hidden controls remain usable.
   Direct capture stays synchronous in keydown; an iframe request routes only to

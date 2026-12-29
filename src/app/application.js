@@ -20,6 +20,7 @@ import {createLibraryLoader} from './library-loader.js';
 import {createRecordingUpdater} from './recording-updater.js';
 import {createPanelWindow} from './panel-window.js';
 import {createShortcut} from './shortcut-field.js';
+import {bindLocalScreenshot} from '../ui/screenshot-shortcut.js';
 import {bindEditorInput} from './editor-input.js';
 import {createExportActions} from './export-actions.js';
 import {createSubmissionService} from '../services/submission.js';
@@ -246,6 +247,12 @@ export function createApp({
       capturingScreenshot = false;
     }
   }
+  // The screenshot key captures the editor preview while it is on screen, not the page player behind it.
+  bindLocalScreenshot(host, () => {
+    if (!isOpen() || store.page.value !== 'edit' || composer?.view.value.open) return false;
+    void captureScreenshot();
+    return true;
+  });
   const seekTo = t => {
     player?.seek(t);
     timeline.setCurrent(t);

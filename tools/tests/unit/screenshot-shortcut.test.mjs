@@ -6,6 +6,7 @@ import {JSDOM} from 'jsdom';
 import {installLiveScreenshot} from '../../../src/ui/live-screenshot.js';
 import {
   createScreenshotShortcut,
+  bindLocalScreenshot,
   bindScreenshotShortcut,
   SCREENSHOT_PREF_KEY,
 } from '../../../src/ui/screenshot-shortcut.js';
@@ -116,6 +117,30 @@ test('a new keyboard owner calls an existing legacy screenshot owner', async t =
   f.press();
   await flush();
   assert.equal(f.downloads(), 1);
+});
+
+test('a claiming local player takes the press from page players, except in their fullscreen', async t => {
+  const f = fixture(t);
+  const page = f.mount();
+  f.install();
+  isolatedFactory()({document: f.document, clientId: 'gif'});
+  const host = f.document.createElement('div');
+  f.document.body.append(host);
+  let claims = true,
+    local = 0;
+  bindLocalScreenshot(host, () => (local++, claims));
+  assert.equal(f.press().defaultPrevented, true);
+  await flush();
+  assert.deepEqual([local, f.downloads()], [1, 0]);
+  claims = false;
+  f.press();
+  await flush();
+  assert.deepEqual([local, f.downloads()], [2, 1]);
+  claims = true;
+  Object.defineProperty(f.document, 'fullscreenElement', {get: () => page.player});
+  f.press();
+  await flush();
+  assert.deepEqual([local, f.downloads()], [2, 2]);
 });
 
 test('hidden controls remain usable in fullscreen and player replacement', async t => {

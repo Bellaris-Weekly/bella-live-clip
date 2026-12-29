@@ -6,6 +6,9 @@ const OWNER = 'data-bella-screenshot-keys-v1';
 const CHANGE = 'bella-screenshot-shortcut-change-v1';
 const ACTION = 'data-bella-shortcut-action-';
 const CHANNEL = 'bella-screenshot-shortcut-v1';
+// A page-local player (the clip editor in its shadow root) claims a press by cancelling this request.
+const LOCAL = 'data-bella-screenshot-local-v1';
+const LOCAL_CAPTURE = 'bella-screenshot-local-capture-v1';
 const DEFAULT_SCREENSHOT_SHORTCUT = Object.freeze({
   code: 'KeyP',
   ctrlKey: false,
@@ -295,15 +298,30 @@ function createScreenshotShortcut({document: doc, clientId, read = () => null, w
       )
         return;
       if (!sameShortcut(event, record.shortcut) || conflicts(record.shortcut)) return;
-      const target = chooseTarget();
+      const full = doc.fullscreenElement || doc.webkitFullscreenElement;
+      const local = [...doc.querySelectorAll(`[${LOCAL}]`)].some(element => {
+        if (full && !full.contains(element)) return false;
+        const request = new view.Event(LOCAL_CAPTURE, {cancelable: true});
+        element.dispatchEvent(request);
+        return request.defaultPrevented;
+      });
+      const target = local || chooseTarget();
       if (!target) return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      capture(target);
+      if (!local) capture(target);
     },
     true,
   );
   return api;
+}
+
+// `capture` runs synchronously in the keydown and returns whether it took the press.
+function bindLocalScreenshot(element, capture) {
+  element.setAttribute(LOCAL, '');
+  element.addEventListener(LOCAL_CAPTURE, event => {
+    if (capture()) event.preventDefault();
+  });
 }
 
 function bindScreenshotShortcut({input, shortcut, format, onConflict}) {
@@ -335,4 +353,10 @@ function bindScreenshotShortcut({input, shortcut, format, onConflict}) {
   render();
 }
 
-export {SCREENSHOT_PREF_KEY, DEFAULT_SCREENSHOT_SHORTCUT, createScreenshotShortcut, bindScreenshotShortcut};
+export {
+  SCREENSHOT_PREF_KEY,
+  DEFAULT_SCREENSHOT_SHORTCUT,
+  createScreenshotShortcut,
+  bindLocalScreenshot,
+  bindScreenshotShortcut,
+};
