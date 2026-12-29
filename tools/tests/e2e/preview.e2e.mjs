@@ -640,6 +640,12 @@ test('fullscreen includes danmaku and native media controls, with an explicit ex
     assert.equal(result.noVideoOnlyFullscreen, true);
     assert.notEqual(result.exit, 'none');
     assert.ok(result.width > 320);
+    // A click on the picture toggles playback; Chrome's native controls do not do it reliably.
+    await page.evaluate(() => (window.danmakuRig.video.id = 'fullVideo'));
+    const paused = await page.evaluate(() => window.danmakuRig.video.paused);
+    const center = await page.evaluate(() => ({x: innerWidth / 2, y: innerHeight / 2}));
+    await page.mouse.click(center.x, center.y);
+    await page.waitForFunction(was => window.danmakuRig.video.paused !== was, paused);
     await page.evaluate(() => window.danmakuRig.exitButton.click());
     await page.waitForFunction(() => !document.fullscreenElement && !window.danmakuRig.video.controls);
     assert.equal(await page.evaluate(() => window.danmakuRig.video.controls), false);

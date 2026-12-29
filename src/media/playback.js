@@ -86,11 +86,14 @@ export function createPlayback(video, onError, {getRange, position, seek}) {
 
 export function bindSurfaceControls(
   surface,
-  {onToggle, onError, fullscreenTarget = surface, nativeFullscreenControls = false, keyboard = false} = {},
+  {onToggle, onError, fullscreenTarget = surface, keyboard = false} = {},
 ) {
   const fullscreen = () => isElementFullscreen(surface);
   const onClick = event => {
-    if ((!nativeFullscreenControls || !fullscreen()) && event.detail === 1) onToggle();
+    // Chrome's fullscreen media controls do not reliably toggle on a click on the picture.
+    // Cancelling their default keeps one toggle; clicks on the control bar never reach here.
+    event.preventDefault();
+    if (event.detail === 1) onToggle();
   };
   const onDblClick = () => {
     if (!fullscreen()) void fullscreenTarget.requestFullscreen().catch(error => onError(error.message, true));
@@ -128,7 +131,6 @@ export function bindVideoControls(video, playback, onError, {fullscreenTarget = 
     onToggle: () => playback.toggle(),
     onError,
     fullscreenTarget,
-    nativeFullscreenControls: true,
   });
   sync();
 }
