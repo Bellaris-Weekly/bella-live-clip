@@ -651,16 +651,15 @@ test('replay addresses may change but the recording itself cannot', async () => 
   f.player.destroy();
 });
 
-test('a paused preview buffers one fragment and playback buffers ahead', async () => {
+test('the preview keeps a minute ahead and half a minute behind, paused or playing', async () => {
   const f = playerFixture(async () => [{start_time: 1000, end_time: 2000, stream: 'first'}]);
   await f.player.load({start: 1000, end: 2000, live: false}, new AbortController().signal);
   f.player.seek(10);
   const {config} = f.instances[0];
-  assert.equal(config.maxBufferLength, 2);
-  f.video.dispatchEvent(new Event('play'));
-  assert.equal(config.maxBufferLength, 12);
-  f.video.dispatchEvent(new Event('pause'));
-  assert.equal(config.maxBufferLength, 2);
+  for (const event of ['play', 'pause']) {
+    f.video.dispatchEvent(new Event(event));
+    assert.deepEqual([config.maxBufferLength, config.maxMaxBufferLength, config.backBufferLength], [60, 60, 30]);
+  }
   f.player.destroy();
 });
 test('during a drag a decoded still appears as soon as it is ready', async () => {
@@ -856,9 +855,7 @@ test('fullscreen native seeks keep the existing frame visible without blacking o
   // Enter fullscreen and drag native progress bar onto a fragment boundary while readyState drops to 1.
   root.fullscreenElement = f.video;
   f.video.dispatchEvent(new Event('play'));
-  assert.equal(hls.config.maxBufferLength, 12);
   f.video.dispatchEvent(new Event('pause'));
-  assert.equal(hls.config.maxBufferLength, 12, 'fullscreen pause during scrub keeps playback buffer');
 
   for (let i = 0; i < 3; i++) hls.events.get('hlsFragLoaded')(null, {frag: {sn: 2}});
   overStates.length = 0;

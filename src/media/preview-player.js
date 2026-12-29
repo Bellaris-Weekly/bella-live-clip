@@ -143,10 +143,11 @@ const SETTLE_MS = 160,
 const BOUNDARY_GAP = 0.1,
   RELOAD_LIMIT = 3,
   RECOVERY_LIMIT = 2;
-// Replay fragments are several megabytes. A paused preview only needs the one
-// holding its frame, while playback buffers ahead as usual.
-const PAUSED_BUFFER = 2,
-  PLAYING_BUFFER = 12;
+// Paused or playing, keep a minute ahead (Bilibili's own player keeps about 70 s) so
+// stepping a few seconds while paused needs no download. Back buffer covers stepping back.
+// Together about 90 MB at replay bitrates, inside Chrome's media buffer quota.
+const FORWARD_BUFFER = 60,
+  BACK_BUFFER = 30;
 export function createPlayer({
   video,
   loading,
@@ -343,10 +344,10 @@ export function createPlayer({
       loader: makeHlsLoader(api.request),
       pLoader: makeHlsLoader(playlistRequest(part)),
       enableWorker: false,
-      maxBufferLength: PAUSED_BUFFER,
-      maxMaxBufferLength: 24,
+      maxBufferLength: FORWARD_BUFFER,
+      maxMaxBufferLength: FORWARD_BUFFER,
       maxBufferHole: 1,
-      backBufferLength: 15,
+      backBufferLength: BACK_BUFFER,
       startPosition: time,
     });
     hls.on(EVENT.ERROR, (_, data) => {
@@ -497,19 +498,10 @@ export function createPlayer({
     }
     settle = setTimeout(commit, shown ? SETTLE_MS : UNSTILLED_SEEK_MS);
   }
-  const bufferFor = length => () => {
-    if (hls?.config) hls.config.maxBufferLength = length;
-  };
-  const bufferAhead = bufferFor(PLAYING_BUFFER),
-    bufferOne = () => {
-      if (!video.getRootNode?.().fullscreenElement) bufferFor(PAUSED_BUFFER)();
-    };
   video.addEventListener('seeking', keepInPlaylist);
   video.addEventListener('seeked', ready);
   video.addEventListener('loadeddata', ready);
   video.addEventListener('canplay', ready);
-  video.addEventListener('play', bufferAhead);
-  video.addEventListener('pause', bufferOne);
   for (const event of ['play', 'playing']) video.addEventListener(event, startProgress);
   for (const event of ['pause', 'ended', 'emptied']) video.addEventListener(event, stopProgress);
   video.ontimeupdate = () => {
@@ -555,8 +547,6 @@ export function createPlayer({
     for (const event of ['pause', 'ended', 'emptied']) video.removeEventListener(event, stopProgress);
     for (const event of ['seeked', 'loadeddata', 'canplay']) video.removeEventListener(event, ready);
     video.removeEventListener('seeking', keepInPlaylist);
-    video.removeEventListener('play', bufferAhead);
-    video.removeEventListener('pause', bufferOne);
     video.ontimeupdate = video.onwaiting = video.onplaying = null;
   }
   function availableTotal() {
