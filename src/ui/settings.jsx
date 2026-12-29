@@ -3,15 +3,11 @@ import {Icon} from './icon.jsx';
 import {bindScreenshotShortcut} from './screenshot-shortcut.js';
 import {formatShortcut} from './shortcuts.js';
 
-// Mouse gestures cannot be rebound; they are listed next to the keys instead.
+// Mouse gestures cannot be rebound. Only those a user would not guess are listed.
 const MOUSE_HELP = [
-  ['单击画面', '播放 / 暂停'],
-  ['双击画面', '全屏'],
-  ['拖动时间轴', '调整播放位置'],
   ['滚轮 / Shift＋滚轮', '缩放 / 平移时间轴'],
   ['双击选区', '查看完整时间轴，再次双击缩放到选区'],
   ['完整时间轴下拖动选区', '平移选区'],
-  ['拖动时按 Esc', '取消拖动'],
 ];
 
 function Stepper({label, value, onChange, step = 5}) {
