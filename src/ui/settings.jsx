@@ -3,6 +3,17 @@ import {Icon} from './icon.jsx';
 import {bindScreenshotShortcut} from './screenshot-shortcut.js';
 import {formatShortcut} from './shortcuts.js';
 
+// Mouse gestures cannot be rebound; they are listed next to the keys instead.
+const MOUSE_HELP = [
+  ['单击画面', '播放 / 暂停'],
+  ['双击画面', '全屏'],
+  ['拖动时间轴', '调整播放位置'],
+  ['滚轮 / Shift＋滚轮', '缩放 / 平移时间轴'],
+  ['双击选区', '查看完整时间轴，再次双击缩放到选区'],
+  ['完整时间轴下拖动选区', '平移选区'],
+  ['拖动时按 Esc', '取消拖动'],
+];
+
 function Stepper({label, value, onChange, step = 5}) {
   return (
     <div class="stepper">
@@ -49,7 +60,8 @@ export function Settings({store, actions, preview, screenshotShortcut, onShortcu
   const open = store.settingsOpen.value,
     identity = store.identity.value,
     marks = store.extras.value?.marks,
-    panelShortcut = store.panelShortcut?.value;
+    panelShortcut = store.panelShortcut?.value,
+    editorKeys = store.editorKeys?.value;
   const sheet = useRef(null),
     screenshotRef = useRef(null);
   const close = () => (store.settingsOpen.value = false);
@@ -128,6 +140,34 @@ export function Settings({store, actions, preview, screenshotShortcut, onShortcu
               </div>
             )}
           </div>
+          {editorKeys && (
+            <>
+              <p class="section-label">剪辑页快捷键</p>
+              <div class="card group compact">
+                {editorKeys.actions.map(action => (
+                  <div class="group-row" key={action.id}>
+                    <label class="grow" for={`editorKey-${action.id}`}>
+                      {action.label}
+                    </label>
+                    <ShortcutField
+                      id={`editorKey-${action.id}`}
+                      shortcut={editorKeys.fields[action.id]}
+                      title="点击后按下新的快捷键"
+                    />
+                  </div>
+                ))}
+              </div>
+              <p class="section-label">剪辑页鼠标操作</p>
+              <div class="card group compact">
+                {MOUSE_HELP.map(([gesture, effect]) => (
+                  <div class="group-row" key={gesture}>
+                    <span class="grow">{gesture}</span>
+                    <span class="hint">{effect}</span>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
           {marks && (
             <>
               <p class="section-label">从轴生成选段</p>

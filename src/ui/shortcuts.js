@@ -17,13 +17,32 @@ export function normalizeShortcut(value) {
   );
 }
 
+const KEY_NAMES = {
+  Space: '空格',
+  ArrowLeft: '←',
+  ArrowRight: '→',
+  ArrowUp: '↑',
+  ArrowDown: '↓',
+  Comma: ',',
+  Period: '.',
+  Slash: '/',
+  Semicolon: ';',
+  Quote: "'",
+  BracketLeft: '[',
+  BracketRight: ']',
+  Backslash: '\\',
+  Minus: '-',
+  Equal: '=',
+  Backquote: '`',
+};
+
 export function formatShortcut(shortcut) {
   return [
     shortcut.ctrlKey && 'Ctrl',
     shortcut.altKey && 'Alt',
     shortcut.shiftKey && 'Shift',
     shortcut.metaKey && '⌘',
-    shortcut.code.replace(/^Key|^Digit/, ''),
+    KEY_NAMES[shortcut.code] ?? shortcut.code.replace(/^Key|^Digit/, ''),
   ]
     .filter(Boolean)
     .join('+');

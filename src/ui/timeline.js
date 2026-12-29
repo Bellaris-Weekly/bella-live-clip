@@ -2,11 +2,10 @@ import {formatTime} from '../shared/format.js';
 import {clamp} from '../shared/math.js';
 import {zoomWindow, panWindow, validateRange} from './timeline-model.js';
 import {isEditing} from './shortcuts.js';
+import {editorAction} from './editor-keys.js';
 
-const KEYBOARD_STEP = 5,
-  SHIFT_STEP = 1,
-  FINE_STEP = 0.1;
-const STEP_KEYS = {ArrowLeft: -1, ArrowRight: 1, ',': -1, '.': 1};
+// One frame on the boundaries and wherever the player cannot step frames.
+const FINE_STEP = 0.1;
 
 export function fitSelection(start, end, total, min = 0) {
   const width = Math.min(total - min, (end - start) * 1.12);
@@ -41,6 +40,7 @@ export function createTimeline({
   onScrubStart,
   onScrubEnd,
   onFrameStep,
+  stepFor = event => editorAction(event)?.step,
   onSelection = () => {},
   onView = () => {},
 }) {
@@ -313,26 +313,14 @@ export function createTimeline({
       finish({type: 'pointercancel'});
       return;
     }
-    if (
-      e.defaultPrevented ||
-      e.isComposing ||
-      e.altKey ||
-      e.ctrlKey ||
-      e.metaKey ||
-      isEditing(e) ||
-      !(e.key in STEP_KEYS) ||
-      locked ||
-      !loaded() ||
-      drag
-    )
-      return;
+    const step = stepFor(e);
+    if (e.defaultPrevented || e.isComposing || isEditing(e) || !step || locked || !loaded() || drag) return;
     e.preventDefault();
     e.stopPropagation();
-    const type = e.target.closest('[data-handle]')?.dataset.handle || 'playhead';
-    // Comma and period step the playhead by one frame where the player can.
-    if (type === 'playhead' && !e.key.startsWith('Arrow') && onFrameStep?.(STEP_KEYS[e.key])) return;
-    const size = e.key.startsWith('Arrow') ? (e.shiftKey ? SHIFT_STEP : KEYBOARD_STEP) : FINE_STEP,
-      delta = STEP_KEYS[e.key] * size;
+    const type = e.target.closest('[data-handle]')?.dataset.handle || 'playhead',
+      [direction, size] = step;
+    if (type === 'playhead' && size === 'frame' && onFrameStep?.(direction)) return;
+    const delta = direction * (size === 'frame' ? FINE_STEP : size);
     onScrubStart?.({type});
     if (type === 'playhead') {
       current = clamp(current + delta, min, total);

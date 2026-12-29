@@ -163,11 +163,11 @@ export function ComposeSheet({composer}) {
   );
 }
 
-export function CoverButton({disabled, onClick}) {
+export function CoverButton({disabled, onClick, kbd}) {
   return (
     <button type="button" class="ghost small" id="setCover" disabled={disabled} onClick={onClick}>
       <Icon name="image" />
-      设为封面<span class="kbd">C</span>
+      设为封面<span class="kbd">{kbd}</span>
     </button>
   );
 }

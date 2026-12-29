@@ -57,6 +57,7 @@ export function createStore({member, exportMode, observedRoute = null}) {
     zoom: signal(''),
     view: signal({start: 0, end: 1}),
     panelShortcut: signal(null),
+    editorKeys: signal(null),
     // Internal build only: {marks, composer}, set once they exist.
     extras: signal(null),
     identity: signal(null),

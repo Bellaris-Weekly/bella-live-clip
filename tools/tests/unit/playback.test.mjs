@@ -302,6 +302,7 @@ test('键盘调整播放位置和两个边界后保留播放或暂停状态', t 
       timeline.setCurrent(30);
       timeline.handleKeyDown({
         key: 'ArrowRight',
+        code: 'ArrowRight',
         target: type === 'playhead' ? elements.track : elements[type + 'Handle'],
         preventDefault() {},
         stopPropagation() {},

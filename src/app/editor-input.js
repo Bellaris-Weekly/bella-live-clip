@@ -1,8 +1,18 @@
 import {isEditing} from '../ui/shortcuts.js';
+import {editorAction} from '../ui/editor-keys.js';
 import {parseTime} from '../shared/format.js';
 
 // Setting the selection by button, typed time or key.
-export function bindEditorInput({root, timeline, status, getPlayer, togglePlayback, isActive, keys = {}}) {
+export function bindEditorInput({
+  root,
+  timeline,
+  status,
+  getPlayer,
+  togglePlayback,
+  isActive,
+  getKeys = () => undefined,
+  onCover,
+}) {
   const $ = id => root.getElementById(id);
   function applySelection(next, handle) {
     try {
@@ -29,20 +39,18 @@ export function bindEditorInput({root, timeline, status, getPlayer, togglePlayba
     if (time === null) status('时间格式不对，例如 1:02:03 或 62.5。', true);
     else applySelection({...timeline.getSelection(), [edge]: time});
   }
-  const editorKeys = {' ': () => togglePlayback(), i: markStart, o: markEnd, ...keys};
+  // Steps belong to the timeline; these fire once per press.
+  const handlers = {toggle: togglePlayback, markStart, markEnd, cover: onCover};
   $('editPage').addEventListener(
     'keydown',
     e => {
       if (!isActive()) return;
       timeline.handleKeyDown(e);
-      const action = editorKeys[e.key.toLowerCase()];
+      const action = handlers[editorAction(e, getKeys())?.id];
       if (
         !action ||
         e.defaultPrevented ||
         e.isComposing ||
-        e.altKey ||
-        e.ctrlKey ||
-        e.metaKey ||
         isEditing(e) ||
         (e.key === ' ' && e.target.closest?.('button:not([data-handle])'))
       )

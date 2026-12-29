@@ -25,7 +25,8 @@ function fixture(t) {
   return {
     calls,
     key(target, key, extra = {}) {
-      const event = new dom.window.KeyboardEvent('keydown', {key, bubbles: true, cancelable: true, ...extra});
+      const code = {' ': 'Space', i: 'KeyI', o: 'KeyO'}[key];
+      const event = new dom.window.KeyboardEvent('keydown', {key, code, bubbles: true, cancelable: true, ...extra});
       root.getElementById(target).dispatchEvent(event);
       return event;
     },

@@ -1866,6 +1866,10 @@ fieldset {
   min-height: 52px;
   padding: 8px 14px;
 }
+.group.compact .group-row {
+  min-height: 40px;
+  padding: 4px 14px;
+}
 .group-row + .group-row {
   border-top: 1px solid hsl(var(--border) / 0.6);
 }

@@ -40,21 +40,19 @@ const Monitor = ({actions}) => (
 );
 const Track = () => (
   <Frozen>
-    <div
-      id="timeline"
-      tabIndex={0}
-      aria-label="剪辑时间轴"
-      title="方向键移动 5 秒，Shift＋方向键 1 秒，逗号和句号逐帧（视频为 0.1 秒）；空格播放，Esc 取消拖动，I / O 设为开始和结束；双击选区查看完整时间轴，再次双击缩放到选区"
-    >
+    <div id="timeline" tabIndex={0} aria-label="剪辑时间轴">
       <div id="thumbnails" aria-hidden="true" />
       <div id="ticks" />
-      <div id="selection" title="拖动调整播放进度；双击查看完整时间轴后可拖动平移选区，再次双击缩放到选区" />
+      <div id="selection" />
       <div id="playhead" />
       <button type="button" id="startHandle" data-handle="start" role="slider" aria-label="选区起点" />
       <button type="button" id="endHandle" data-handle="end" role="slider" aria-label="选区终点" />
     </div>
   </Frozen>
 );
+
+// The current key of an editor action, as set in the settings.
+const keyText = (store, id) => store.editorKeys.value?.fields[id]?.text.value ?? '';
 
 function Transport({store, actions, locked, extras}) {
   const record = store.record.value,
@@ -70,7 +68,7 @@ function Transport({store, actions, locked, extras}) {
         class="round primary"
         id="togglePlayback"
         aria-label={paused ? '播放' : '暂停'}
-        title={paused ? '播放（空格）' : '暂停（空格）'}
+        title={`${paused ? '播放' : '暂停'}（${keyText(store, 'toggle')}）`}
         disabled={busy || !ready}
         onClick={actions.togglePlayback}
       >
@@ -88,7 +86,7 @@ function Transport({store, actions, locked, extras}) {
             type="button"
             class="icon small"
             aria-label="上一帧"
-            title="上一帧（,）"
+            title={`上一帧（${keyText(store, 'previousFrame')}）`}
             disabled={!stepping}
             onClick={() => actions.stepFrame(-1)}
           >
@@ -98,7 +96,7 @@ function Transport({store, actions, locked, extras}) {
             type="button"
             class="icon small"
             aria-label="下一帧"
-            title="下一帧（.）"
+            title={`下一帧（${keyText(store, 'nextFrame')}）`}
             disabled={!stepping}
             onClick={() => actions.stepFrame(1)}
           >
@@ -107,14 +105,16 @@ function Transport({store, actions, locked, extras}) {
         </div>
       )}
       <span class="spacer" />
-      {extras?.composer && !submission && <extras.ui.CoverButton disabled={!stepping} onClick={actions.setCover} />}
+      {extras?.composer && !submission && (
+        <extras.ui.CoverButton disabled={!stepping} onClick={actions.setCover} kbd={keyText(store, 'cover')} />
+      )}
       <button type="button" class="ghost small" id="markStart" disabled={locked} onClick={actions.markStart}>
         <Icon name="toStart" />
-        设为开始<span class="kbd">I</span>
+        设为开始<span class="kbd">{keyText(store, 'markStart')}</span>
       </button>
       <button type="button" class="ghost small" id="markEnd" disabled={locked} onClick={actions.markEnd}>
         <Icon name="toEnd" />
-        设为结束<span class="kbd">O</span>
+        设为结束<span class="kbd">{keyText(store, 'markEnd')}</span>
       </button>
       <span id="clock" aria-label="当前播放时间与总时长">
         {store.clock.value}

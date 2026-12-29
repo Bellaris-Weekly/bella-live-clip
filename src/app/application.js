@@ -13,6 +13,7 @@ import {createStore, toast} from './store.js';
 import {captureVideoPng, formatScreenshotFileName} from '../ui/live-screenshot.js';
 import {downloadScreenshot} from './live-screenshot.js';
 import {createTimeline} from '../ui/timeline.js';
+import {editorAction} from '../ui/editor-keys.js';
 import {bindPreviewCorners} from '../ui/preview-corners.js';
 import {ScheduleService} from '../services/schedule.js';
 import {createDiagnosticReporter} from '../services/diagnostics.js';
@@ -22,6 +23,7 @@ import {createPanelWindow} from './panel-window.js';
 import {createShortcut} from './shortcut-field.js';
 import {bindLocalScreenshot} from '../ui/screenshot-shortcut.js';
 import {bindEditorInput} from './editor-input.js';
+import {createEditorKeys} from './editor-keys.js';
 import {createExportActions} from './export-actions.js';
 import {createSubmissionService} from '../services/submission.js';
 import {createSubmissionStoryboard} from '../services/submission-storyboard.js';
@@ -193,6 +195,12 @@ export function createApp({
     onConflict: onShortcutConflict,
     ...(preview ? {accepts: value => marks?.acceptsPanelShortcut(value) ?? true} : {}),
   });
+  const editorKeys = (store.editorKeys.value = createEditorKeys({
+    get,
+    set,
+    conflicts: value => screenshotShortcut?.conflicts(value, 'clip-editor') ?? false,
+    onConflict: onShortcutConflict,
+  }));
   mountApp(root, {
     store,
     actions,
@@ -458,6 +466,7 @@ export function createApp({
     onRange: range => {
       store.selection.value = {...range};
     },
+    stepFor: event => editorAction(event, editorKeys.current.value)?.step,
     onFrameStep: direction => {
       if (playerKind !== 'live') return false;
       void stepFrame(direction);
@@ -1214,7 +1223,8 @@ export function createApp({
     togglePlayback: () => activePlayback()?.toggle(),
     // While submitting, the editor underneath takes no keys.
     isActive: () => isReady() && !controller && isOpen() && !composer?.view.value.open,
-    keys: preview ? {c: () => void setCover()} : {},
+    getKeys: () => editorKeys.current.value,
+    ...(preview ? {onCover: () => void setCover()} : {}),
   });
   const unbindPageProgress = bindPageProgress({
     document,

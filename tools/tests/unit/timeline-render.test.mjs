@@ -179,7 +179,7 @@ test('拖动和键盘预览都区分播放进度与起止点，松手可恢复�
     f.track.handlers.pointerup(event);
     assert.equal(f.playhead.style.left, type === 'playhead' ? '60%' : '50%');
     interaction = null;
-    timeline.handleKeyDown({key: 'ArrowRight', target, preventDefault() {}, stopPropagation() {}});
+    timeline.handleKeyDown({key: 'ArrowRight', code: 'ArrowRight', target, preventDefault() {}, stopPropagation() {}});
     assert.equal(interaction, type);
     assert.equal(f.playhead.style.left, type === 'playhead' ? '65%' : '50%');
   }
@@ -374,7 +374,13 @@ test('动画被新交互、换场或锁定打断后没有旧帧回跳', t => {
       f.track.handlers.pointerdown({button: 0, clientX: 50, pointerId: 1, target: f.track, preventDefault() {}});
     if (action === 'wheel') f.track.handlers.wheel({deltaY: -20, deltaX: 0, clientX: 50, preventDefault() {}});
     if (action === 'keyboard')
-      f.timeline.handleKeyDown({key: 'ArrowRight', target: f.startHandle, preventDefault() {}, stopPropagation() {}});
+      f.timeline.handleKeyDown({
+        key: 'ArrowRight',
+        code: 'ArrowRight',
+        target: f.startHandle,
+        preventDefault() {},
+        stopPropagation() {},
+      });
     if (action === 'reset') f.timeline.reset(24);
     if (action === 'lock') f.timeline.lock(true);
     if (action === 'stop') f.timeline.stop();
@@ -422,6 +428,7 @@ function arrow(f, target, key = 'ArrowRight', extra = {}) {
   const event = {
     target,
     key,
+    code: {',': 'Comma', '.': 'Period'}[key] ?? key,
     preventDefault() {
       this.defaultPrevented = true;
     },
@@ -519,7 +526,7 @@ test('未加载、锁定、拖动、编辑输入和系统组合键不会被方�
     {metaKey: true},
     {isComposing: true},
     {defaultPrevented: true},
-    {key: 'ArrowUp'},
+    {key: 'ArrowUp', code: 'ArrowUp'},
     {target: {tagName: 'INPUT'}},
     {target: {isContentEditable: true}},
   ]) {
@@ -588,7 +595,13 @@ test('分段范围限制拖动、方向键、缩放和选区，时间仍从直�
   f.advance(0);
   f.track.handlers.pointerup({type: 'pointerup', pointerId: 1});
   assert.equal(f.timeline.getSelection().start, 40, '起点不能拖出分段');
-  f.timeline.handleKeyDown({key: 'ArrowLeft', target: f.startHandle, preventDefault() {}, stopPropagation() {}});
+  f.timeline.handleKeyDown({
+    key: 'ArrowLeft',
+    code: 'ArrowLeft',
+    target: f.startHandle,
+    preventDefault() {},
+    stopPropagation() {},
+  });
   assert.equal(f.timeline.getSelection().start, 40);
   f.timeline.stop();
   f.track.handlers.wheel({deltaY: -200, deltaX: 0, clientX: 0, shiftKey: false, preventDefault() {}});
@@ -770,7 +783,13 @@ test('普通视野、缩放视野和退出完整视野后，拖动选区内部�
         f.track.handlers.pointerup({pointerId: 1});
       }
       if (mode === 'keyboard')
-        timeline.handleKeyDown({key: 'ArrowRight', target: f.startHandle, preventDefault() {}, stopPropagation() {}});
+        timeline.handleKeyDown({
+          key: 'ArrowRight',
+          code: 'ArrowRight',
+          target: f.startHandle,
+          preventDefault() {},
+          stopPropagation() {},
+        });
       if (mode === 'reset') timeline.reset(100, selection);
     }
     f.advance(0);
@@ -886,7 +905,7 @@ test('Esc 和系统取消拖动恢复原选区、视野和进度，丢弃未绘�
       f.advance(0);
       f.track.handlers.pointermove({buttons: 1, clientX: 65, pointerId: 1});
       if (cancel === 'Escape')
-        timeline.handleKeyDown({key: 'Escape', target, preventDefault() {}, stopPropagation() {}});
+        timeline.handleKeyDown({key: 'Escape', code: 'Escape', target, preventDefault() {}, stopPropagation() {}});
       else f.track.handlers.pointercancel({type: 'pointercancel', pointerId: 1});
       assert.deepEqual(timeline.getSelection(), {start: 20, end: 60}, type);
       assert.deepEqual(timeline.getView(), {start: 0, end: 100}, type);

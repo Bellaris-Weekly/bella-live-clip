@@ -732,6 +732,7 @@ test('编辑快捷键：空格播放、I / O 设起止点并退出整场，输�
   const press = (key, extra = {}) => {
     const event = {
       key,
+      code: `Key${key.toUpperCase()}`,
       target: {closest: () => null},
       composedPath: () => [],
       preventDefault() {
