@@ -245,8 +245,11 @@ test('普通画面隐藏控件并响应点击，全屏和退出时切换原生�
   await Promise.resolve();
   assert.equal(requests, 1);
   assert.equal(video.controls, true);
+  const fullscreenClick = Object.assign(new Event('click', {cancelable: true}), {detail: 1});
+  video.dispatchEvent(fullscreenClick);
+  assert.equal(video.paused, false, '全屏点击画面同样切换');
+  assert.equal(fullscreenClick.defaultPrevented, true, '取消原生控件的切换，避免切换两次');
   click(1);
-  assert.equal(video.paused, true, '全屏交给原生控件，不重复切换');
   video.dispatchEvent(new Event('dblclick'));
   assert.equal(requests, 1);
   for (const target of [null, {}]) {

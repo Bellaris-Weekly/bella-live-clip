@@ -84,10 +84,7 @@ export function createPlayback(video, onError, {getRange, position, seek}) {
   };
 }
 
-export function bindSurfaceControls(
-  surface,
-  {onToggle, onError, fullscreenTarget = surface, keyboard = false} = {},
-) {
+export function bindSurfaceControls(surface, {onToggle, onError, fullscreenTarget = surface, keyboard = false} = {}) {
   const fullscreen = () => isElementFullscreen(surface);
   const onClick = event => {
     // Chrome's fullscreen media controls do not reliably toggle on a click on the picture.
