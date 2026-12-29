@@ -159,6 +159,8 @@ export function createPlayer({
   onError = () => {},
   onReady = () => {},
   onStreams,
+  // Diagnostics: how long each seek took to show its frame, and what it had to do.
+  onSeekTiming = () => {},
   HlsClass,
   requestFrame = callback => requestAnimationFrame(callback),
   cancelFrame = id => cancelAnimationFrame(id),
@@ -175,7 +177,8 @@ export function createPlayer({
   let scrubbing = false,
     scrubTime = null,
     settle = null,
-    lastSeek = 0;
+    lastSeek = 0,
+    timing = null;
   const clockOffsets = new Map();
   let fragments = [],
     fragmentCursor = -1,
@@ -436,9 +439,22 @@ export function createPlayer({
         Math.max(0, streams[found].end_time - streams[found].start_time - 0.001),
       ),
     );
+    const fragment = found === index ? fragments.find(f => local >= f.start && local < f.start + f.duration) : null;
+    timing = {
+      started: performance.now(),
+      distance: time - (offset() + (shown ?? video.currentTime)),
+      intoFragment: fragment ? local - fragment.start : null,
+      buffered:
+        found === index &&
+        Array.from({length: video.buffered.length}, (_, i) => i).some(
+          i => video.buffered.start(i) <= local && local < video.buffered.end(i),
+        ),
+      reattached: false,
+    };
     // Keep buffered playback untouched during a background update. Only replace
     // its old snapshot when the user seeks into newly available footage.
     if (!hls || found !== index || (time + record.start >= attachedEnd && streams[found].end_time > attachedEnd)) {
+      timing.reattached = true;
       showStill(frameUrl(time));
       attach(found, local);
     } else {
@@ -470,6 +486,17 @@ export function createPlayer({
       target = null;
       hasFrame = true;
       loading.hidden = true;
+      if (timing) {
+        const {started, ...sample} = timing;
+        timing = null;
+        onSeekTiming({
+          ...sample,
+          ms: Math.round(performance.now() - started),
+          codec: hls.levels?.[0]?.videoCodec ?? null,
+          width: video.videoWidth,
+          height: video.videoHeight,
+        });
+      }
       if (settle === null) hideStill();
       if (!notified) {
         notified = true;

@@ -63,6 +63,7 @@ function playerFixture(clips, options = {}) {
     paused: true,
     readyState: 0,
     seeking: false,
+    buffered: {length: 0},
     requestVideoFrameCallback(callback) {
       frameCallback = callback;
       return 1;

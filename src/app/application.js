@@ -24,6 +24,7 @@ import {createShortcut} from './shortcut-field.js';
 import {bindLocalScreenshot} from '../ui/screenshot-shortcut.js';
 import {bindEditorInput} from './editor-input.js';
 import {createEditorKeys} from './editor-keys.js';
+import {createSeekTimings} from './seek-timings.js';
 import {createExportActions} from './export-actions.js';
 import {createSubmissionService} from '../services/submission.js';
 import {createSubmissionStoryboard} from '../services/submission-storyboard.js';
@@ -194,6 +195,10 @@ export function createApp({
     shared: screenshotShortcut,
     onConflict: onShortcutConflict,
     ...(preview ? {accepts: value => marks?.acceptsPanelShortcut(value) ?? true} : {}),
+  });
+  const seekTimings = createSeekTimings({
+    report: facts =>
+      diagnostics.event('preview_seek', {pageUrl: readPageUrl(), record: currentRecord(), facts}, '预览跳转耗时'),
   });
   const editorKeys = (store.editorKeys.value = createEditorKeys({
     get,
@@ -548,6 +553,7 @@ export function createApp({
       request: mediaRequest,
       status,
       onStreams: applyStreams,
+      onSeekTiming: sample => seekTimings.add(sample),
       onReady: owner => {
         if (owner.key === currentRecord()?.key) startBackgroundPreview();
       },
